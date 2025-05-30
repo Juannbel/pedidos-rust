@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use actix::{Actor, Addr, AsyncContext, Context, Handler, StreamHandler};
+use actix::{Actor, Addr, AsyncContext, Context, Handler, Recipient, StreamHandler};
 use actix::fut::wrap_future;
 use actix_async_handler::async_handler;
 use tokio::io::{split, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -8,8 +8,9 @@ use tokio_stream::wrappers::LinesStream;
 use super::messages::{Connection, MessageToActor, Start, TcpMessage};
 use super::tcp_sender::TcpSender;
 
-struct TcpConnections {
+pub struct TcpConnections {
     id: usize,
+    actor_addr: Recipient<MessageToActor>,
     senders: HashMap<usize, Addr<TcpSender>>,
 }
 
@@ -18,9 +19,10 @@ impl Actor for TcpConnections {
 }
 
 impl TcpConnections {
-    pub fn new(id: usize) -> Self {
+    pub fn new(id: usize, actor_addr: Recipient<MessageToActor>) -> Self {
         TcpConnections {
             id,
+            actor_addr,
             senders: HashMap::new(),
         }
     }
@@ -30,7 +32,7 @@ impl TcpConnections {
         let tcp_sender = TcpSender::create(|ctx| {
             let (read, write_half) = split(stream);
             TcpSender::add_stream(LinesStream::new(BufReader::new(read).lines()), ctx);
-            TcpSender::new(Some(write_half))
+            TcpSender::new(self.actor_addr.clone(), Some(write_half), id)
         });
 
         self.senders.insert(id, tcp_sender);
