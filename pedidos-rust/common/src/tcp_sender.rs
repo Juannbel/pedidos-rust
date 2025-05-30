@@ -46,7 +46,7 @@ impl StreamHandler<Result<String, std::io::Error>> for TcpSender {
 impl Handler<TcpMessage> for TcpSender {
     type Result = ();
 
-    async fn handle(&mut self, msg: TcpMessage, ctx: &mut Self::Context) -> Self::Result {
+    async fn handle(&mut self, msg: TcpMessage, _ctx: &mut Self::Context) -> Self::Result {
         let mut write = self.write.take()
             .expect("No debería poder llegar otro mensaje antes de que vuelva por usar AtomicResponse");
 

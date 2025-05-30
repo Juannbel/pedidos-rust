@@ -7,26 +7,27 @@ use actix::{Actor, Addr, AsyncContext, Context, Handler, Message};
 
 struct Restaurant {
     id : usize,
-    connections: Option<Addr<TcpConnections>>,
+    connections: Addr<TcpConnections>,
 }
 
 impl Restaurant {
-    fn new(id: usize) -> Restaurant {
-        Self {
-            id,
-            connections : None
-        }
+    fn new(id: usize) -> Addr<Restaurant> {
+        Restaurant::create(|ctx| {
+            let connections = TcpConnections::new(id.clone(), ctx.address().recipient()).start();
+            Self {
+                id,
+                connections,
+            }
+        })
     }
 
     fn send_message(&mut self, to_id: usize, msg: PedidosRustMessage) {
-        if let Some(connections) = &self.connections {
-            connections.do_send(
-                SendMessageToActor {
-                    id: to_id,
-                    message: msg,
-                }
-            )
-        }
+        self.connections.do_send(
+            SendMessageToActor {
+                id: to_id,
+                message: msg,
+            }
+        )
     }
 }
 
@@ -43,24 +44,19 @@ impl Handler<ReceivedMessage> for Restaurant {
     fn handle(&mut self, msg: ReceivedMessage, ctx: &mut Context<Self>) -> Self::Result {
         match msg.message {
             PedidosRustMessage::NewCustomer(new_customer) => ctx.address().do_send(new_customer),
-            _ => println!("Unsupported message type"),
+            //_ => println!("Unsupported message type"),
         }
     }
 }
 
 impl Actor for Restaurant {
     type Context = Context<Self>;
-
-    fn started(&mut self, ctx: &mut Self::Context) {
-        let connections = TcpConnections::new(self.id.clone(), ctx.address().recipient      ()).start();
-        self.connections = Some(connections);
-    }
 }
 
 #[actix_rt::main]
 async fn main() {
     println!("Hello, world!");
-    Restaurant::new(1).start();
+    Restaurant::new(1);
 
     tokio::signal::ctrl_c().await.expect("failed to listen for event");
 }

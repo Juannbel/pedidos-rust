@@ -8,36 +8,34 @@ use actix::{Actor, Addr, AsyncContext, Context, Handler, Message};
 
 struct Customer {
     id : usize,
-    connections: Option<Addr<TcpConnections>>,
+    connections: Addr<TcpConnections>,
 }
 
 impl Customer {
-    fn new(id: usize) -> Customer {
-        Self {
-            id,
-            connections : None
-        }
+    fn new(id: usize) -> Addr<Customer> {
+        Customer::create(|ctx| {
+            let connections = TcpConnections::new(id.clone(), ctx.address().recipient()).start();
+            Self {
+                id,
+                connections,
+            }
+        })
     }
 
     fn send_message(&mut self, to_id: usize, msg: PedidosRustMessage) {
-        if let Some(connections) = &self.connections {
-            connections.do_send(
-                SendMessageToActor {
-                    id: to_id,
-                    message: msg,
-                }
-            )
-        }
+        self.connections.do_send(
+            SendMessageToActor {
+                id: to_id,
+                message: msg,
+            }
+        )
     }
 }
 
 impl Actor for Customer {
     type Context = Context<Self>;
 
-    fn started(&mut self, ctx: &mut Context<Self>) {
-        let connections = TcpConnections::new(self.id.clone(), ctx.address().recipient()).start();
-        self.connections = Some(connections);
-
+    fn started(&mut self, _ctx: &mut Context<Self>) {
         let new_customer = NewCustomer {
             id: 1,
             x: 10,
@@ -49,7 +47,7 @@ impl Actor for Customer {
 
 impl Handler<ReceivedMessage> for Customer {
     type Result = ();
-    fn handle(&mut self, msg: ReceivedMessage, ctx: &mut Context<Self>) -> Self::Result {
+    fn handle(&mut self, msg: ReceivedMessage, _ctx: &mut Context<Self>) -> Self::Result {
         match msg.message {
             _ => println!("Unexpected message"),
         }
@@ -68,7 +66,7 @@ async fn main() {
     };
 
     println!("Hello, world. Starting customer");
-    Customer::new(id).start();
+    Customer::new(id);
 
     tokio::signal::ctrl_c().await.expect("failed to listen for event");
 }
