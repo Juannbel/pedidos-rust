@@ -1,4 +1,4 @@
-use super::messages::{TcpConnections, MessageToActor, Start, TcpMessage};
+use common::messages::{TcpConnections, MessageToActor, Start, TcpMessage};
 use actix::{Actor, ActorFutureExt, Addr, Context, Handler, Message, StreamHandler, WrapFuture};
 
 struct Customer {

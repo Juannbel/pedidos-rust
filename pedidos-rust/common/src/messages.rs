@@ -8,23 +8,22 @@ pub struct Start {}
 
 #[derive(Message)]
 #[rtype(result = "()")]
-struct Connection {
-    id : usize,
-    tcp_stream: TcpStream,
-    // tcp_sender : Addr<TcpSender,
+pub(crate) struct Connection {
+    pub(crate) id: usize,
+    pub(crate) tcp_stream: TcpStream,
 }
 
 #[derive(Message)]
 #[rtype(result = "()")]
-struct TcpMessage {
-    message : String,
+pub(crate) struct TcpMessage {
+    pub(crate) message: String,
 }
 
 #[derive(Message)]
 #[rtype(result = "()")]
 pub struct MessageToActor {
-    pub id : usize,
-    pub message : String,
+    pub id: usize,
+    pub message: String,
 }
 
 
