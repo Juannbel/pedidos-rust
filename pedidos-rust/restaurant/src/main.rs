@@ -1,11 +1,9 @@
 use common::{
-    messages::{MessageToActor, Start, RestaurantMessage},
+    messages::{SendMessageToActor, ReceivedMessage},
+    pedidos_rust_messages::{PedidosRustMessage, NewCustomer},
     tcp_connections::TcpConnections
 };
-use serde::{Deserialize, Serialize};
-use actix::{Actor, ActorFutureExt, Addr, AsyncContext, Context, Handler, Message, StreamHandler, WrapFuture};
-use serde_json::Serializer;
-use common::messages::NewCustomer;
+use actix::{Actor, Addr, AsyncContext, Context, Handler, Message};
 
 struct Restaurant {
     id : usize,
@@ -19,49 +17,37 @@ impl Restaurant {
             connections : None
         }
     }
-}
 
-
-impl Handler<Start> for Restaurant {
-    type Result = ();
-    fn handle(&mut self, _msg: Start, ctx: &mut Context<Self>) -> Self::Result {
-        let connections = TcpConnections::new(self.id.clone(), ctx.address().recipient      ()).start();
-        connections.do_send(Start {});
-        self.connections = Some(connections);
+    fn send_message(&mut self, to_id: usize, msg: PedidosRustMessage) {
+        if let Some(connections) = &self.connections {
+            connections.do_send(
+                SendMessageToActor {
+                    id: to_id,
+                    message: serde_json::to_string(&msg).expect("PedidosRustMessage is serializable"),
+                }
+            )
+        }
     }
 }
 
 impl Handler<NewCustomer> for Restaurant {
     type Result = ();
-    fn handle(&mut self, msg: NewCustomer, ctx: &mut Context<Self>) -> Self::Result {
+    fn handle(&mut self, msg: NewCustomer, _ctx: &mut Context<Self>) -> Self::Result {
         println!("New customer with id {} en x: {} e y: {}", msg.id, msg.x, msg.y);
     }
 }
 
 
-impl Handler<MessageToActor> for Restaurant {
+impl Handler<ReceivedMessage> for Restaurant {
     type Result = ();
-    fn handle(&mut self, msg: MessageToActor, ctx: &mut Context<Self>) -> Self::Result {
-        println!("HOLA {}", &msg.message);
-        // matchear a ver que mensaje es
-        //if let Ok(message) = serde_json::from_str::<RestaurantMessage>(msg.message.as_str()) {
-        //    match message {
-        //        RestaurantMessage::NewCustomer(resolved) => {
-        //            ctx.address().do_send(resolved);
-        //        }
-        //    }
-        //} else {
-        //    println!("Cannot parse {:?}", msg.message);
-        //}
+    fn handle(&mut self, msg: ReceivedMessage, ctx: &mut Context<Self>) -> Self::Result {
         
-        match serde_json::from_str::<RestaurantMessage>(&msg.message) {
+        match serde_json::from_str::<PedidosRustMessage>(&msg.message) {
             Ok(parsed_msg) => match parsed_msg {
-                RestaurantMessage::NewCustomer(data) => {
-                    // reenviar mensaje al actor superior
-                    ctx.address().do_send(data);
-                }
-                // y así con los demás
+                PedidosRustMessage::NewCustomer(new_customer) => ctx.address().do_send(new_customer),
+                _ => println!("Unsupported message type"),
             },
+
             Err(e) => {
                 eprintln!("Error deserializando mensaje: {}", e);
             }
@@ -69,27 +55,19 @@ impl Handler<MessageToActor> for Restaurant {
     }
 }
 
-impl Restaurant {
-    fn send_message(&mut self, to_id: usize, msg: String) {
-        if let Some(connections) = &self.connections {
-            connections.do_send(
-                MessageToActor {
-                    id: to_id,
-                    message: msg
-                }
-            )
-        }
-    }
-}
-
 impl Actor for Restaurant {
     type Context = Context<Self>;
+
+    fn started(&mut self, ctx: &mut Self::Context) {
+        let connections = TcpConnections::new(self.id.clone(), ctx.address().recipient      ()).start();
+        self.connections = Some(connections);
+    }
 }
 
 #[actix_rt::main]
 async fn main() {
     println!("Hello, world!");
-    Restaurant::new(1).start().do_send(Start {});
-    tokio::signal::ctrl_c().await.expect("failed to listen for event");
+    Restaurant::new(1).start();
 
+    tokio::signal::ctrl_c().await.expect("failed to listen for event");
 }

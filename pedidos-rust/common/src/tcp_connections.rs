@@ -5,21 +5,42 @@ use actix_async_handler::async_handler;
 use tokio::io::{split, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_stream::wrappers::LinesStream;
-use super::messages::{Connection, MessageToActor, Start, TcpMessage};
+use super::messages::{Connection, ReceivedMessage, SendMessageToActor, TcpMessage};
 use super::tcp_sender::TcpSender;
 
 pub struct TcpConnections {
     id: usize,
-    actor_addr: Recipient<MessageToActor>,
+    actor_addr: Recipient<ReceivedMessage>,
     senders: HashMap<usize, Addr<TcpSender>>,
 }
 
 impl Actor for TcpConnections {
     type Context = Context<Self>;
+
+    fn started(&mut self, ctx: &mut Context<Self>) {
+        let addr = format!("localhost:1000{}", self.id);
+        let tcp_connections_addr = ctx.address().clone();
+
+        let future = async move {
+            let listener        = TcpListener::bind(addr).await.expect("Failed to bind");
+            while let Ok((mut stream, addr)) = listener.accept().await {
+                println!("New connection from {}", addr);
+                let mut buf = [0u8; 1];
+                stream.read_exact(&mut buf).await.expect("Failed to read stream");
+
+                tcp_connections_addr.do_send(Connection {
+                    id : buf[0] as usize,
+                    tcp_stream : stream
+                });
+            }
+        };
+
+        ctx.spawn(wrap_future(future));
+    }
 }
 
 impl TcpConnections {
-    pub fn new(id: usize, actor_addr: Recipient<MessageToActor>) -> Self {
+    pub fn new(id: usize, actor_addr: Recipient<ReceivedMessage>) -> Self {
         TcpConnections {
             id,
             actor_addr,
@@ -40,33 +61,6 @@ impl TcpConnections {
     }
 }
 
-
-impl Handler<Start> for TcpConnections {
-    type Result = ();
-
-    fn handle(&mut self, msg: Start, ctx: &mut Context<Self>) -> Self::Result {
-        let addr = format!("localhost:1000{}", self.id);
-        let tcp_connections_addr = ctx.address().clone();
-        let id_clone  = self.id.clone();
-
-        let future = async move {
-            let listener        = TcpListener::bind(addr).await.expect("Failed to bind");
-            while let Ok((mut stream, addr)) = listener.accept().await {
-                println!("New connection from {}", addr);
-                let mut buf = [0u8; 1];
-                stream.read_exact(&mut buf).await.expect("Failed to read stream");
-
-                tcp_connections_addr.do_send(Connection {
-                    id : buf[0] as usize,
-                    tcp_stream : stream
-                });
-            }
-        };
-
-        ctx.spawn(wrap_future(future));
-    }
-}
-
 impl Handler<Connection> for TcpConnections {
     type Result = ();
 
@@ -78,10 +72,10 @@ impl Handler<Connection> for TcpConnections {
 
 
 #[async_handler]
-impl Handler<MessageToActor> for TcpConnections {
+impl Handler<SendMessageToActor> for TcpConnections {
     type Result = ();
 
-    async fn handle(&mut self, msg: MessageToActor, _ctx: &mut Context<Self>) -> Self::Result {
+    async fn handle(&mut self, msg: SendMessageToActor, _ctx: &mut Context<Self>) -> Self::Result {
         println!("Ahora el dict es: {:?}", self.senders);
         if self.senders.contains_key(&msg.id) {
             println!("YA LA TENIA PA");

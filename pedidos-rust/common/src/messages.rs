@@ -3,10 +3,6 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, split, WriteHalf, Rea
 use tokio::net::{TcpListener, TcpStream};
 use serde::{Deserialize, Serialize};
 
-#[derive(Message, Serialize, Deserialize, Debug)]
-#[rtype(result = "()")]
-pub struct Start {}
-
 #[derive(Message)]
 #[rtype(result = "()")]
 pub(crate) struct Connection {
@@ -22,22 +18,13 @@ pub(crate) struct TcpMessage {
 
 #[derive(Message, Serialize, Deserialize, Debug)]
 #[rtype(result = "()")]
-pub struct MessageToActor {
+pub struct SendMessageToActor {
     pub id: usize,
     pub message: String,
 }
 
 #[derive(Message, Serialize, Deserialize, Debug)]
 #[rtype(result = "()")]
-pub struct NewCustomer {
-    pub id: usize,
-    pub x: usize,
-    pub y: usize
+pub struct ReceivedMessage {
+    pub message: String,
 }
-
-#[derive(Serialize, Deserialize, Debug)]
-#[serde(tag = "type", content = "data")]
-pub enum RestaurantMessage {
-    NewCustomer(NewCustomer)
-}
-

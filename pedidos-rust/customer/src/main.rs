@@ -1,11 +1,10 @@
 use common::{
-    messages::{MessageToActor, Start, RestaurantMessage},
-    tcp_connections::TcpConnections
+    messages::{SendMessageToActor, ReceivedMessage},
+    tcp_connections::TcpConnections,
+    pedidos_rust_messages::{NewCustomer, PedidosRustMessage}
 };
 
 use actix::{Actor, Addr, AsyncContext, Context, Handler, Message};
-use common::messages::NewCustomer;
-use serde::{Deserialize, Serialize};
 
 struct Customer {
     id : usize,
@@ -19,53 +18,44 @@ impl Customer {
             connections : None
         }
     }
-}
 
-impl Handler<Start> for Customer {
-    type Result = ();
-    fn handle(&mut self, _msg: Start, ctx: &mut Context<Self>) -> Self::Result {
-        let new_customer = NewCustomer {
-            id: self.id,
-            x: 10,
-            y: 4,
-        };
-        let new_customer = RestaurantMessage::NewCustomer(NewCustomer {
-            id: 1,
-            x: 10,
-            y: 4,
-        });
-        let connections = TcpConnections::new(self.id.clone(), ctx.address().recipient()).start();
-        connections.do_send(Start {});
-
-        connections.do_send(
-            MessageToActor {
-                id: 1,
-                message: serde_json::to_string(&new_customer).unwrap(),
-            }
-        );
-
-        self.connections = Some(connections);
-
+    fn send_message(&mut self, to_id: usize, msg: PedidosRustMessage) {
+        if let Some(connections) = &self.connections {
+            connections.do_send(
+                SendMessageToActor {
+                    id: to_id,
+                    message: serde_json::to_string(&msg).expect("PedidosRustMessage is serializable"),
+                }
+            )
+        }
     }
 }
 
 impl Actor for Customer {
     type Context = Context<Self>;
+
+    fn started(&mut self, ctx: &mut Context<Self>) {
+        let connections = TcpConnections::new(self.id.clone(), ctx.address().recipient()).start();
+        self.connections = Some(connections);
+
+        let new_customer = NewCustomer {
+            id: 1,
+            x: 10,
+            y: 4,
+        };
+        self.send_message(1, PedidosRustMessage::NewCustomer(new_customer))
+    }
 }
 
-#[derive(Serialize, Deserialize, Debug)]
-enum CustomerMessage {
-
-}
-
-impl Handler<MessageToActor> for Customer {
+impl Handler<ReceivedMessage> for Customer {
     type Result = ();
-    fn handle(&mut self, msg: MessageToActor, ctx: &mut Context<Self>) -> Self::Result {
-        println!("PARSING MESSAGE");
-        // matchear a ver que mensaje es
-        if let Ok(message) = serde_json::from_str::<CustomerMessage>(msg.message.as_str()) {
+    fn handle(&mut self, msg: ReceivedMessage, ctx: &mut Context<Self>) -> Self::Result {
+        if let Ok(message) = serde_json::from_str::<PedidosRustMessage>(msg.message.as_str()) {
             match message {
+                _ => println!("Unexpected message"),
             }
+        } else {
+            println!("Error parsing message");
         }
     }
 }
@@ -82,7 +72,7 @@ async fn main() {
     };
 
     println!("Hello, world. Starting customer");
-    Customer::new(id).start().do_send(Start {});
+    Customer::new(id).start();
 
     tokio::signal::ctrl_c().await.expect("failed to listen for event");
 }
