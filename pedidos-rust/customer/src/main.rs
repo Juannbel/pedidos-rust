@@ -24,7 +24,7 @@ impl Customer {
             connections.do_send(
                 SendMessageToActor {
                     id: to_id,
-                    message: serde_json::to_string(&msg).expect("PedidosRustMessage is serializable"),
+                    message: msg,
                 }
             )
         }
@@ -50,12 +50,8 @@ impl Actor for Customer {
 impl Handler<ReceivedMessage> for Customer {
     type Result = ();
     fn handle(&mut self, msg: ReceivedMessage, ctx: &mut Context<Self>) -> Self::Result {
-        if let Ok(message) = serde_json::from_str::<PedidosRustMessage>(msg.message.as_str()) {
-            match message {
-                _ => println!("Unexpected message"),
-            }
-        } else {
-            println!("Error parsing message");
+        match msg.message {
+            _ => println!("Unexpected message"),
         }
     }
 }

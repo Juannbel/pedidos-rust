@@ -3,6 +3,7 @@ use actix_async_handler::async_handler;
 use tokio::io::{AsyncWriteExt, WriteHalf};
 use tokio::net::TcpStream;
 use crate::messages::{TcpMessage, ReceivedMessage};
+use crate::pedidos_rust_messages::PedidosRustMessage;
 
 pub struct TcpSender {
     actor_addr: Recipient<ReceivedMessage>,
@@ -28,10 +29,13 @@ impl Actor for TcpSender {
 impl StreamHandler<Result<String, std::io::Error>> for TcpSender {
     fn handle(&mut self, msg: Result<String, std::io::Error>, _ctx: &mut Self::Context) {
         if let Ok(string_msg) = msg {
-            self.actor_addr.do_send(ReceivedMessage {
-                message: string_msg
-            });
-            println!("RECEIVED")
+            if let Ok(pedidos_rust_message) = serde_json::from_str::<PedidosRustMessage>(&string_msg) {
+                self.actor_addr.do_send(ReceivedMessage {
+                    message: pedidos_rust_message
+                });
+            } else {
+                println!("ERROR deserializing PedidosRustMessage");
+            }
         } else {
             println!("ERROR")
         }

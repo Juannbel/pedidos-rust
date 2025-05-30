@@ -23,7 +23,7 @@ impl Restaurant {
             connections.do_send(
                 SendMessageToActor {
                     id: to_id,
-                    message: serde_json::to_string(&msg).expect("PedidosRustMessage is serializable"),
+                    message: msg,
                 }
             )
         }
@@ -41,16 +41,9 @@ impl Handler<NewCustomer> for Restaurant {
 impl Handler<ReceivedMessage> for Restaurant {
     type Result = ();
     fn handle(&mut self, msg: ReceivedMessage, ctx: &mut Context<Self>) -> Self::Result {
-        
-        match serde_json::from_str::<PedidosRustMessage>(&msg.message) {
-            Ok(parsed_msg) => match parsed_msg {
-                PedidosRustMessage::NewCustomer(new_customer) => ctx.address().do_send(new_customer),
-                _ => println!("Unsupported message type"),
-            },
-
-            Err(e) => {
-                eprintln!("Error deserializando mensaje: {}", e);
-            }
+        match msg.message {
+            PedidosRustMessage::NewCustomer(new_customer) => ctx.address().do_send(new_customer),
+            _ => println!("Unsupported message type"),
         }
     }
 }

@@ -80,7 +80,9 @@ impl Handler<SendMessageToActor> for TcpConnections {
         if self.senders.contains_key(&msg.id) {
             println!("YA LA TENIA PA");
             let sender_addr = self.senders.get(&msg.id).expect("Shouldn`t be in this if branch");
-            sender_addr.do_send(TcpMessage { message: msg.message })
+            sender_addr.do_send(TcpMessage {
+                message: serde_json::to_string(&msg.message).expect("PedidosRustMessage is serializable")
+            })
 
         } else {
             println!("NO LA TENIA PA");
@@ -105,7 +107,9 @@ impl Handler<SendMessageToActor> for TcpConnections {
                 Ok(stream) => {
                     self.handle_new_connection(msg_id, stream);
                     let sender_addr = self.senders.get(&msg.id).expect("Shouldn`t be in this if branch");
-                    sender_addr.do_send(TcpMessage { message: msg.message });
+                    sender_addr.do_send(TcpMessage {
+                        message: serde_json::to_string(&msg.message).expect("PedidosRustMessage is serializable")
+                    })
                 }
                 Err(e) => {
                     println!("ERROR conectando {}", e);
