@@ -1,10 +1,15 @@
+use actix::ActorContext;
+use std::time::Duration;
 use common::{
-    messages::{SendMessageToActor, ReceivedMessage},
+    messages::{SendMessageToActor, ReceivedMessage, Start},
     tcp_connections::TcpConnections,
     pedidos_rust_messages::{NewCustomer, PedidosRustMessage}
 };
 
-use actix::{Actor, Addr, AsyncContext, Context, Handler, Message};
+use actix::{Actor, Addr, AsyncContext, Context, Handler};
+use actix_async_handler::async_handler;
+use actix_rt::System;
+use common::pedidos_rust_messages::NoRestaurantsAvailables;
 
 struct Customer {
     id : usize,
@@ -27,6 +32,7 @@ impl Customer {
             SendMessageToActor {
                 id: to_id,
                 message: msg,
+                try_next: false
             }
         )
     }
@@ -35,20 +41,44 @@ impl Customer {
 impl Actor for Customer {
     type Context = Context<Self>;
 
-    fn started(&mut self, _ctx: &mut Context<Self>) {
+    fn started(&mut self, ctx: &mut Context<Self>) {
+        ctx.address().do_send(Start {});
+    }
+
+}
+
+#[async_handler]
+impl Handler<Start> for Customer {
+    type Result = ();
+    fn handle(&mut self, _msg: Start, ctx: &mut Self::Context) -> Self::Result {
+
         let new_customer = NewCustomer {
             id: 1,
             x: 10,
             y: 4,
         };
-        self.send_message(1, PedidosRustMessage::NewCustomer(new_customer))
+
+        self.connections.do_send(SendMessageToActor {
+            id: 0,
+            message: PedidosRustMessage::NewCustomer(new_customer),
+            try_next: true,
+        });
     }
 }
 
+impl Handler<NoRestaurantsAvailables> for Customer {
+    type Result = ();
+    fn handle(&mut self, msg: NoRestaurantsAvailables, ctx: &mut Context<Self>) -> Self::Result {
+        println!("No restaurants avalible");
+    }
+}
+
+
 impl Handler<ReceivedMessage> for Customer {
     type Result = ();
-    fn handle(&mut self, msg: ReceivedMessage, _ctx: &mut Context<Self>) -> Self::Result {
+    fn handle(&mut self, msg: ReceivedMessage, ctx: &mut Context<Self>) -> Self::Result {
         match msg.message {
+            PedidosRustMessage::NoRestaurantsAvailables(no_rest) => ctx.address().do_send(no_rest),
             _ => println!("Unexpected message"),
         }
     }

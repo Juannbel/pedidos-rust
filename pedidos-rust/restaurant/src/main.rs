@@ -3,7 +3,8 @@ use common::{
     pedidos_rust_messages::{PedidosRustMessage, NewCustomer},
     tcp_connections::TcpConnections
 };
-use actix::{Actor, Addr, AsyncContext, Context, Handler, Message};
+use actix::{Actor, ActorContext, Addr, AsyncContext, Context, Handler, Message};
+use common::pedidos_rust_messages::NoRestaurantsAvailables;
 
 struct Restaurant {
     id : usize,
@@ -26,6 +27,7 @@ impl Restaurant {
             SendMessageToActor {
                 id: to_id,
                 message: msg,
+                try_next: false
             }
         )
     }
@@ -38,12 +40,21 @@ impl Handler<NewCustomer> for Restaurant {
     }
 }
 
+impl Handler<NoRestaurantsAvailables> for Restaurant {
+    type Result = ();
+    fn handle(&mut self, msg: NoRestaurantsAvailables, _ctx: &mut Context<Self>) -> Self::Result {
+        println!("No restaurants, i should be the leader");
+    }
+}
+
 
 impl Handler<ReceivedMessage> for Restaurant {
     type Result = ();
     fn handle(&mut self, msg: ReceivedMessage, ctx: &mut Context<Self>) -> Self::Result {
         match msg.message {
             PedidosRustMessage::NewCustomer(new_customer) => ctx.address().do_send(new_customer),
+            PedidosRustMessage::NoRestaurantsAvailables(no_rest) => ctx.address().do_send(no_rest),
+
             //_ => println!("Unsupported message type"),
         }
     }
@@ -51,6 +62,10 @@ impl Handler<ReceivedMessage> for Restaurant {
 
 impl Actor for Restaurant {
     type Context = Context<Self>;
+    
+    fn started(&mut self, ctx: &mut Self::Context) {
+        
+    }
 }
 
 #[actix_rt::main]
