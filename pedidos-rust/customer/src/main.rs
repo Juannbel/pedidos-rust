@@ -13,18 +13,29 @@ use common::pedidos_rust_messages::NoRestaurantsAvailables;
 
 struct Customer {
     id : usize,
+    first_restaurant_id: usize,
     connections: Addr<TcpConnections>,
 }
 
 impl Customer {
-    fn new(id: usize) -> Addr<Customer> {
-        Customer::create(|ctx| {
-            let connections = TcpConnections::new(id.clone(), ctx.address().recipient()).start();
-            Self {
-                id,
-                connections,
-            }
-        })
+    async fn new(id: usize) -> Option<Addr<Customer>> {
+        let mut connections = TcpConnections::new(id.clone());
+
+        if let Some(first_restaurant_id) = connections.connect_to_restaurant().await {
+            let my_addr = Customer::create(move |ctx| {
+                connections.set_actor_addr(ctx.address().recipient());
+                Self {
+                    id,
+                    first_restaurant_id,
+                    connections: connections.start(),
+                }
+            });
+
+            Some(my_addr)
+
+        } else {
+            None
+        }
     }
 
     fn send_message(&mut self, to_id: usize, msg: PedidosRustMessage) {
@@ -42,16 +53,6 @@ impl Actor for Customer {
     type Context = Context<Self>;
 
     fn started(&mut self, ctx: &mut Context<Self>) {
-        ctx.address().do_send(Start {});
-    }
-
-}
-
-#[async_handler]
-impl Handler<Start> for Customer {
-    type Result = ();
-    fn handle(&mut self, _msg: Start, ctx: &mut Self::Context) -> Self::Result {
-
         let new_customer = NewCustomer {
             id: 1,
             x: 10,
@@ -59,7 +60,7 @@ impl Handler<Start> for Customer {
         };
 
         self.connections.do_send(SendMessageToActor {
-            id: 0,
+            id: self.first_restaurant_id,
             message: PedidosRustMessage::NewCustomer(new_customer),
             try_next: true,
         });
@@ -96,7 +97,11 @@ async fn main() {
     };
 
     println!("Hello, world. Starting customer");
-    Customer::new(id);
+    if Customer::new(id).await.is_none() {
+        println!("No restaurants available");
+        return;
+    }
+
 
     tokio::signal::ctrl_c().await.expect("failed to listen for event");
 }

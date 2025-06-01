@@ -4,22 +4,30 @@ use common::{
     tcp_connections::TcpConnections
 };
 use actix::{Actor, ActorContext, Addr, AsyncContext, Context, Handler, Message};
+use actix_rt::System;
 use common::pedidos_rust_messages::NoRestaurantsAvailables;
 
 struct Restaurant {
     id : usize,
+    first_restaurant_id: Option<usize>,
     connections: Addr<TcpConnections>,
 }
 
 impl Restaurant {
-    fn new(id: usize) -> Addr<Restaurant> {
-        Restaurant::create(|ctx| {
-            let connections = TcpConnections::new(id.clone(), ctx.address().recipient()).start();
+    async fn new(id: usize) -> Option<Addr<Restaurant>> {
+        let mut connections = TcpConnections::new(id.clone());
+
+        let first_restaurant_id = connections.connect_to_restaurant().await;
+        let my_addr = Restaurant::create(move |ctx| {
+            connections.set_actor_addr(ctx.address().recipient());
             Self {
                 id,
-                connections,
+                first_restaurant_id,
+                connections: connections.start(),
             }
-        })
+        });
+
+        Some(my_addr)
     }
 
     fn send_message(&mut self, to_id: usize, msg: PedidosRustMessage) {
@@ -64,14 +72,28 @@ impl Actor for Restaurant {
     type Context = Context<Self>;
     
     fn started(&mut self, ctx: &mut Self::Context) {
-        
+        if self.first_restaurant_id.is_none() {
+            println!("No first_restaurant id detected. Should be leader");
+        } else {
+            println!("First restaurant id: {}", self.first_restaurant_id.unwrap());
+        }
     }
 }
 
 #[actix_rt::main]
 async fn main() {
-    println!("Hello, world!");
-    Restaurant::new(1);
+    let args: Vec<String> = std::env::args().collect();
+
+    let id = if args.len() > 1 {
+        args[1].parse::<usize>().expect("El ID debe ser un número")
+    } else {
+        eprintln!("Uso: cargo run -- <id>");
+        std::process::exit(1);
+    };
+
+    if Restaurant::new(id).await.is_none() {
+        return;
+    }
 
     tokio::signal::ctrl_c().await.expect("failed to listen for event");
 }
