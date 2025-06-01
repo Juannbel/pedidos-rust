@@ -14,20 +14,22 @@ struct Restaurant {
 }
 
 impl Restaurant {
-    async fn new(id: usize) -> Option<Addr<Restaurant>> {
-        let mut connections = TcpConnections::new(id.clone());
-
-        let first_restaurant_id = connections.connect_to_restaurant().await;
-        let my_addr = Restaurant::create(move |ctx| {
-            connections.set_actor_addr(ctx.address().recipient());
-            Self {
-                id,
-                first_restaurant_id,
-                connections: connections.start(),
+    async fn new(id: usize) -> Result<Addr<Restaurant>, String> {
+        match TcpConnections::new(id.clone()).await {
+            Err(_) => { Err("Id already in use".to_string()) },
+            Ok(mut connections) => {
+                let first_restaurant_id = connections.connect_to_restaurant().await;
+                let my_addr = Restaurant::create(move |ctx| {
+                    connections.set_actor_addr(ctx.address().recipient());
+                    Self {
+                        id,
+                        first_restaurant_id,
+                        connections: connections.start(),
+                    }
+                });
+                Ok(my_addr)
             }
-        });
-
-        Some(my_addr)
+        }
     }
 
     fn send_message(&mut self, to_id: usize, msg: PedidosRustMessage) {
@@ -90,7 +92,8 @@ async fn main() {
         std::process::exit(1);
     };
 
-    if Restaurant::new(id).await.is_none() {
+    if let Err(e) = Restaurant::new(id).await {
+        println!("Error: {}", e);
         return;
     }
 

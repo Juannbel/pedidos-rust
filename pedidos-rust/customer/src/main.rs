@@ -18,23 +18,26 @@ struct Customer {
 }
 
 impl Customer {
-    async fn new(id: usize) -> Option<Addr<Customer>> {
-        let mut connections = TcpConnections::new(id.clone());
+    async fn new(id: usize) -> Result<Addr<Customer>, String> {
+        match TcpConnections::new(id.clone()).await {
+            Err(_) => { Err("Id already in use".to_string()) },
+            Ok(mut connections) => {
+                match connections.connect_to_restaurant().await {
+                    None => { Err("No restaurants available".to_string()) },
+                    Some(first_restaurant_id) => {
+                        let my_addr = Customer::create(move |ctx| {
+                            connections.set_actor_addr(ctx.address().recipient());
+                            Self {
+                                id,
+                                first_restaurant_id,
+                                connections: connections.start(),
+                            }
+                        });
 
-        if let Some(first_restaurant_id) = connections.connect_to_restaurant().await {
-            let my_addr = Customer::create(move |ctx| {
-                connections.set_actor_addr(ctx.address().recipient());
-                Self {
-                    id,
-                    first_restaurant_id,
-                    connections: connections.start(),
+                        Ok(my_addr)
+                    }
                 }
-            });
-
-            Some(my_addr)
-
-        } else {
-            None
+            }
         }
     }
 
@@ -95,8 +98,8 @@ async fn main() {
     };
 
     println!("Hello, world. Starting customer");
-    if Customer::new(id).await.is_none() {
-        println!("No restaurants available");
+    if let Err(e) = Customer::new(id).await {
+        println!("Error: {}", e);
         return;
     }
 

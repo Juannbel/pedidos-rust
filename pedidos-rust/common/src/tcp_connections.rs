@@ -11,6 +11,7 @@ use super::tcp_sender::TcpSender;
 pub struct TcpConnections {
     id: usize,
     first_stream: Option<(usize, TcpStream)>,
+    listener: Option<TcpListener>,
     actor_addr: Option<Recipient<ReceivedMessage>>,
     senders: HashMap<usize, Addr<TcpSender>>,
 }
@@ -25,10 +26,12 @@ impl Actor for TcpConnections {
             self.handle_new_connection(ctx.address().clone(), id_and_stream.0, id_and_stream.1);
         }
 
-        let addr = format!("127.0.0.1:1000{}", self.id);
+        //let addr = format!("127.0.0.1:1000{}", self.id);
+
+        let listener = self.listener.take().expect("Listener is set before starting the actor");
 
         let future = async move {
-            if let Ok(listener) = TcpListener::bind(addr).await {
+            //if let Ok(listener) = TcpListener::bind(addr).await {
                 while let Ok((mut stream, addr)) = listener.accept().await {
                     println!("New connection from {}", addr);
                     let mut buf = [0u8; 1];
@@ -39,10 +42,10 @@ impl Actor for TcpConnections {
                         tcp_stream : stream
                     });
                 }
-            } else {
-                println!("Failed to bind listener");
-                std::process::exit(1);
-            }
+            //} else {
+             //   println!("Failed to bind listener");
+              //  std::process::exit(1);
+            //}
         };
 
         ctx.spawn(wrap_future(future));
@@ -52,13 +55,16 @@ impl Actor for TcpConnections {
 impl TcpConnections {
     const RESTAURANTS : [usize; 4] = [1, 2, 3, 4];
 
-    pub fn new(id: usize) -> Self {
-        TcpConnections {
-                id,
-                first_stream: None,
-                actor_addr: None,
-                senders: HashMap::new(),
-            }
+    pub async fn new(id: usize) -> Result<TcpConnections, std::io::Error> {
+        let addr = format!("127.0.0.1:1000{}", id);
+        let listener = TcpListener::bind(&addr).await?;
+        Ok(TcpConnections {
+            id,
+            first_stream: None,
+            listener: Some(listener),
+            actor_addr: None,
+            senders: HashMap::new(),
+        })
     }
 
     pub async fn connect_to_restaurant(&mut self) -> Option<usize> {
