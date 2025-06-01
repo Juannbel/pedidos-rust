@@ -35,7 +35,6 @@ impl Restaurant {
             SendMessageToActor {
                 id: to_id,
                 message: msg,
-                try_next: false
             }
         )
     }

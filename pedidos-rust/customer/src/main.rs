@@ -43,7 +43,6 @@ impl Customer {
             SendMessageToActor {
                 id: to_id,
                 message: msg,
-                try_next: false
             }
         )
     }
@@ -62,7 +61,6 @@ impl Actor for Customer {
         self.connections.do_send(SendMessageToActor {
             id: self.first_restaurant_id,
             message: PedidosRustMessage::NewCustomer(new_customer),
-            try_next: true,
         });
     }
 }

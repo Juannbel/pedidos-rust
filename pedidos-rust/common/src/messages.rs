@@ -26,7 +26,6 @@ pub(crate) struct TcpMessage {
 pub struct SendMessageToActor {
     pub id: usize,
     pub message: PedidosRustMessage,
-    pub try_next: bool,
 }
 
 #[derive(Message, Serialize, Deserialize, Debug)]
