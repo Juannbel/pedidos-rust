@@ -19,26 +19,20 @@ struct Customer {
 
 impl Customer {
     async fn new(id: usize) -> Result<Addr<Customer>, String> {
-        match TcpConnections::new(id.clone()).await {
-            Err(_) => { Err("Id already in use".to_string()) },
-            Ok(mut connections) => {
-                match connections.connect_to_restaurant().await {
-                    None => { Err("No restaurants available".to_string()) },
-                    Some(first_restaurant_id) => {
-                        let my_addr = Customer::create(move |ctx| {
-                            connections.set_actor_addr(ctx.address().recipient());
-                            Self {
-                                id,
-                                first_restaurant_id,
-                                connections: connections.start(),
-                            }
-                        });
+        let mut connections  = TcpConnections::new(id.clone()).await.map_err(|_| "Id already in use".to_string())?;
 
-                        Ok(my_addr)
-                    }
-                }
+        let first_restaurant_id = connections.connect_to_restaurant().await.ok_or_else(|| "No restaurants available".to_string())?;
+
+        let my_addr = Customer::create(move |ctx| {
+            connections.set_actor_addr(ctx.address().recipient());
+            Self {
+                id,
+                first_restaurant_id,
+                connections: connections.start(),
             }
-        }
+        });
+
+        Ok(my_addr)
     }
 
     fn send_message(&mut self, to_id: usize, msg: PedidosRustMessage) {
