@@ -1,33 +1,41 @@
-use actix::ActorContext;
-use std::time::Duration;
 use common::{
-    messages::{SendMessageToActor, ReceivedMessage, Start},
+    messages::{ReceivedMessage, SendMessageToActor},
+    pedidos_rust_messages::{NewCustomer, PedidosRustMessage},
     tcp_connections::TcpConnections,
-    pedidos_rust_messages::{NewCustomer, PedidosRustMessage}
 };
 
 use actix::{Actor, Addr, AsyncContext, Context, Handler};
-use actix_async_handler::async_handler;
-use actix_rt::System;
-use common::pedidos_rust_messages::NoRestaurantsAvailables;
+use common::actor_identifier::{ActorIdentifier, ActorType};
+use common::config::Config;
 
 struct Customer {
-    id : usize,
-    first_restaurant_id: usize,
+    identifier: ActorIdentifier,
+    first_restaurant_identifier: ActorIdentifier,
     connections: Addr<TcpConnections>,
 }
 
 impl Customer {
-    async fn new(id: usize) -> Result<Addr<Customer>, String> {
-        let mut connections  = TcpConnections::new(id.clone()).await.map_err(|_| "Id already in use".to_string())?;
+    async fn new(id: usize, config: Config) -> Result<Addr<Customer>, String> {
+        if !config.customers_info.contains_key(&id) {
+            return Err("Invalid id for customer".to_string());
+        }
 
-        let first_restaurant_id = connections.connect_to_restaurant().await.ok_or_else(|| "No restaurants available".to_string())?;
+        let identifier = ActorIdentifier::new(id, ActorType::Customer);
+
+        let mut connections = TcpConnections::new(identifier, config)
+            .await
+            .map_err(|_| "Id already in use".to_string())?;
+
+        let first_restaurant_identifier = connections
+            .connect_to_restaurant()
+            .await
+            .ok_or_else(|| "No restaurants available".to_string())?;
 
         let my_addr = Customer::create(move |ctx| {
             connections.set_actor_addr(ctx.address().recipient());
             Self {
-                id,
-                first_restaurant_id,
+                identifier,
+                first_restaurant_identifier,
                 connections: connections.start(),
             }
         });
@@ -35,46 +43,39 @@ impl Customer {
         Ok(my_addr)
     }
 
-    fn send_message(&mut self, to_id: usize, msg: PedidosRustMessage) {
-        self.connections.do_send(
-            SendMessageToActor {
-                id: to_id,
-                message: msg,
-            }
-        )
+    fn send_message(&mut self, to_actor: ActorIdentifier, msg: PedidosRustMessage) {
+        self.connections.do_send(SendMessageToActor {
+            actor_identifier: to_actor,
+            message: msg,
+        })
     }
 }
 
 impl Actor for Customer {
     type Context = Context<Self>;
 
-    fn started(&mut self, ctx: &mut Context<Self>) {
+    fn started(&mut self, _ctx: &mut Context<Self>) {
         let new_customer = NewCustomer {
-            id: 1,
+            identifier: self.identifier,
             x: 10,
             y: 4,
         };
 
-        self.connections.do_send(SendMessageToActor {
-            id: self.first_restaurant_id,
-            message: PedidosRustMessage::NewCustomer(new_customer),
-        });
+        self.send_message(
+            self.first_restaurant_identifier,
+            PedidosRustMessage::NewCustomer(new_customer),
+        )
+        //self.connections.do_send(SendMessageToActor {
+        //    id: self.first_restaurant_id,
+        //    message: PedidosRustMessage::NewCustomer(new_customer),
+        //});
     }
 }
-
-impl Handler<NoRestaurantsAvailables> for Customer {
-    type Result = ();
-    fn handle(&mut self, msg: NoRestaurantsAvailables, ctx: &mut Context<Self>) -> Self::Result {
-        println!("No restaurants avalible");
-    }
-}
-
 
 impl Handler<ReceivedMessage> for Customer {
     type Result = ();
-    fn handle(&mut self, msg: ReceivedMessage, ctx: &mut Context<Self>) -> Self::Result {
+    fn handle(&mut self, msg: ReceivedMessage, _ctx: &mut Context<Self>) -> Self::Result {
         match msg.message {
-            PedidosRustMessage::NoRestaurantsAvailables(no_rest) => ctx.address().do_send(no_rest),
             _ => println!("Unexpected message"),
         }
     }
@@ -84,19 +85,24 @@ impl Handler<ReceivedMessage> for Customer {
 async fn main() {
     let args: Vec<String> = std::env::args().collect();
 
-    let id = if args.len() > 1 {
+    let id = if args.len() > 2 {
         args[1].parse::<usize>().expect("El ID debe ser un número")
     } else {
         eprintln!("Uso: cargo run -- <id>");
         std::process::exit(1);
     };
 
+    let config_path = args[2].parse::<String>().expect("El ID debe ser un número");
+
+    let config = Config::load_from(config_path).expect("");
+
     println!("Hello, world. Starting customer");
-    if let Err(e) = Customer::new(id).await {
+    if let Err(e) = Customer::new(id, config).await {
         println!("Error: {}", e);
         return;
     }
 
-
-    tokio::signal::ctrl_c().await.expect("failed to listen for event");
+    tokio::signal::ctrl_c()
+        .await
+        .expect("failed to listen for event");
 }

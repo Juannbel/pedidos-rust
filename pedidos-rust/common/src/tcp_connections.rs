@@ -1,19 +1,23 @@
-use std::collections::HashMap;
-use actix::{Actor, Addr, AsyncContext, Context, Handler, Recipient, StreamHandler, WrapFuture, ActorFutureExt, System};
-use actix::fut::wrap_future;
-use actix_async_handler::async_handler;
-use tokio::io::{split, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{TcpListener, TcpStream};
-use tokio_stream::wrappers::LinesStream;
 use super::messages::{Connection, Disconnection, ReceivedMessage, SendMessageToActor, TcpMessage};
 use super::tcp_sender::TcpSender;
+use crate::actor_identifier::{ActorIdentifier, ActorType};
+use crate::config::Config;
+use actix::fut::wrap_future;
+use actix::{Actor, Addr, AsyncContext, Context, Handler, Recipient, StreamHandler};
+use actix_async_handler::async_handler;
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, split};
+use tokio::net::{TcpListener, TcpStream};
+use tokio_stream::wrappers::LinesStream;
 
 pub struct TcpConnections {
-    id: usize,
-    first_stream: Option<(usize, TcpStream)>,
+    actor_identifier: ActorIdentifier,
+    config: Config,
+    first_stream: Option<(ActorIdentifier, TcpStream)>,
     listener: Option<TcpListener>,
     actor_addr: Option<Recipient<ReceivedMessage>>,
-    senders: HashMap<usize, Addr<TcpSender>>,
+    senders: HashMap<ActorIdentifier, Addr<TcpSender>>,
 }
 
 impl Actor for TcpConnections {
@@ -26,40 +30,58 @@ impl Actor for TcpConnections {
             self.handle_new_connection(ctx.address().clone(), id_and_stream.0, id_and_stream.1);
         }
 
-        //let addr = format!("127.0.0.1:1000{}", self.id);
+        let listener = self
+            .listener
+            .take()
+            .expect("Listener is set before starting the actor");
 
-        let listener = self.listener.take().expect("Listener is set before starting the actor");
+        ctx.spawn(wrap_future(accept_connection(
+            tcp_connections_addr,
+            listener,
+            self.actor_identifier.actor_type.clone(),
+        )));
+    }
+}
 
-        let future = async move {
-            //if let Ok(listener) = TcpListener::bind(addr).await {
-                while let Ok((mut stream, addr)) = listener.accept().await {
-                    println!("New connection from {}", addr);
-                    let mut buf = [0u8; 1];
-                    stream.read_exact(&mut buf).await.expect("Failed to read stream");
+async fn accept_connection(
+    tcp_connections_addr: Addr<TcpConnections>,
+    listener: TcpListener,
+    actor_type: ActorType,
+) {
+    while let Ok((mut stream, _addr)) = listener.accept().await {
+        let mut buf = [0u8; 2];
+        stream
+            .read_exact(&mut buf)
+            .await
+            .expect("Failed to read stream");
 
-                    tcp_connections_addr.do_send(Connection {
-                        id : buf[0] as usize,
-                        tcp_stream : stream
-                    });
-                }
-            //} else {
-             //   println!("Failed to bind listener");
-              //  std::process::exit(1);
-            //}
-        };
+        let actor_identifier = ActorIdentifier::from_bytes(buf);
 
-        ctx.spawn(wrap_future(future));
+        if let Ok(actor_identifier) = actor_identifier {
+            tcp_connections_addr.do_send(Connection {
+                actor_identifier,
+                tcp_stream: stream,
+            });
+        } else {
+            println!("Bad actor identifier")
+        }
     }
 }
 
 impl TcpConnections {
-    const RESTAURANTS : [usize; 4] = [1, 2, 3, 4];
-
-    pub async fn new(id: usize) -> Result<TcpConnections, std::io::Error> {
-        let addr = format!("127.0.0.1:1000{}", id);
-        let listener = TcpListener::bind(&addr).await?;
+    pub async fn new(
+        actor_identifier: ActorIdentifier,
+        config: Config,
+    ) -> Result<TcpConnections, String> {
+        let addr = config
+            .get_addr_for(&actor_identifier)
+            .ok_or_else(|| "Bad identifier for actor".to_string())?;
+        let listener = TcpListener::bind(&addr)
+            .await
+            .map_err(|_| "Address already in use".to_string())?;
         Ok(TcpConnections {
-            id,
+            actor_identifier,
+            config,
             first_stream: None,
             listener: Some(listener),
             actor_addr: None,
@@ -67,36 +89,32 @@ impl TcpConnections {
         })
     }
 
-    pub async fn connect_to_restaurant(&mut self) -> Option<usize> {
-        for id in Self::RESTAURANTS {
-            if id == self.id {
+    pub async fn connect_to_restaurant(&mut self) -> Option<ActorIdentifier> {
+        println!("{:?}", self.config.restaurants_info.keys());
+        for id in self.config.restaurants_info.keys() {
+            if self.actor_identifier.actor_type == ActorType::Restaurant
+                && *id == self.actor_identifier.id
+            {
                 continue;
             }
+            let restaurant_identifier = ActorIdentifier::new(*id, ActorType::Restaurant);
+            let addr = self
+                .config
+                .get_addr_for(&restaurant_identifier)
+                .expect("Id given by config is correct");
 
-            let addr = format!("localhost:1000{}", id);
-
-            let my_id_clone = self.id.clone();
-
-            let stream_result = async move {
-                let stream = TcpStream::connect(addr).await;
-                match stream {
-                    Ok(mut stream) => {
-                        let buf = [my_id_clone as u8];
-                        stream.write_all(&buf).await.expect("Should sent");
-                        Ok(stream)
-                    },
-                    Err(e) => { Err(e) }
-                }
-            }.await;
+            let stream_result = try_connect(addr, self.actor_identifier).await;
 
             match stream_result {
                 Ok(stream) => {
-                    self.first_stream = Some((id, stream));
-                    return Some(id);
-                },
-                Err(_) => { continue; }
+                    self.first_stream = Some((restaurant_identifier, stream));
+                    return Some(restaurant_identifier);
+                }
+                Err(_) => {
+                    continue;
+                }
             }
-        };
+        }
 
         None
     }
@@ -105,16 +123,36 @@ impl TcpConnections {
         self.actor_addr = Some(actor_addr);
     }
 
-    fn handle_new_connection(&mut self, my_addr: Addr<Self>, id: usize, stream: TcpStream) {
-        println!("New connection handler opa: {}", id);
+    fn handle_new_connection(
+        &mut self,
+        tcp_conn_addr: Addr<Self>,
+        other_identifier: ActorIdentifier,
+        stream: TcpStream,
+    ) {
         let tcp_sender = TcpSender::create(|ctx| {
             let (read, write_half) = split(stream);
             TcpSender::add_stream(LinesStream::new(BufReader::new(read).lines()), ctx);
-            TcpSender::new(my_addr, self.actor_addr.clone().unwrap(), Some(write_half), id)
+            TcpSender::new(
+                tcp_conn_addr,
+                self.actor_addr.clone().unwrap(),
+                other_identifier,
+                Some(write_half),
+            )
         });
 
-        self.senders.insert(id, tcp_sender);
+        self.senders.insert(other_identifier, tcp_sender);
+    }
 
+    fn send_message(&mut self, msg: &SendMessageToActor) -> bool {
+        if let Some(sender_addr) = self.senders.get(&msg.actor_identifier) {
+            sender_addr.do_send(TcpMessage {
+                message: serde_json::to_string(&msg.message)
+                    .expect("PedidosRustMessage is serializable"),
+            });
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -122,65 +160,54 @@ impl Handler<Connection> for TcpConnections {
     type Result = ();
 
     fn handle(&mut self, msg: Connection, ctx: &mut Context<Self>) -> Self::Result {
-        println!("New connection from id: {}", msg.id);
-        self.handle_new_connection(ctx.address().clone(), msg.id, msg.tcp_stream);
+        self.handle_new_connection(ctx.address().clone(), msg.actor_identifier, msg.tcp_stream);
     }
 }
 
 impl Handler<Disconnection> for TcpConnections {
     type Result = ();
 
-    fn handle(&mut self, msg: Disconnection, ctx: &mut Context<Self>) -> Self::Result {
-        println!("Disconnecting the tcp sender for actor with id {}", msg.id);
-        self.senders.remove(&msg.id);
+    fn handle(&mut self, msg: Disconnection, _ctx: &mut Context<Self>) -> Self::Result {
+        self.senders.remove(&msg.actor_identifier);
     }
 }
 
+async fn try_connect(
+    addr: SocketAddr,
+    my_identifier: ActorIdentifier,
+) -> Result<TcpStream, std::io::Error> {
+    let stream = TcpStream::connect(addr).await;
+    match stream {
+        Ok(mut stream) => {
+            let buf = my_identifier.to_bytes();
+            stream.write_all(&buf).await.expect("Should sent");
+            Ok(stream)
+        }
+        Err(e) => Err(e),
+    }
+}
 
 #[async_handler]
 impl Handler<SendMessageToActor> for TcpConnections {
     type Result = ();
 
     async fn handle(&mut self, msg: SendMessageToActor, ctx: &mut Context<Self>) -> Self::Result {
-        println!("Connections dic: {:?}", self.senders);
-        if self.senders.contains_key(&msg.id) {
-            println!("Already connected");
-            let sender_addr = self.senders.get(&msg.id).expect("Shouldn`t be in this if branch");
-            sender_addr.do_send(TcpMessage {
-                message: serde_json::to_string(&msg.message).expect("PedidosRustMessage is serializable")
-            });
-            // ver si hay que hacer algo con el try next, en principio no
+        if !self.send_message(&msg) {
+            let addr = self
+                .config
+                .get_addr_for(&self.actor_identifier)
+                .expect("Id given by config is correct");
 
-        } else {
-            println!("No active connection with id {}, trying to connect", msg.id);
-            let msg_dst_id = msg.id.clone();
-            let addr = format!("localhost:1000{}", msg_dst_id);
+            let stream_result = try_connect(addr, self.actor_identifier).await;
 
-            let my_id_clone = self.id.clone();
-
-            let stream_result = async move {
-                let stream = TcpStream::connect(addr).await;
-                match stream {
-                    Ok(mut stream) => {
-                        let buf = [my_id_clone as u8];
-                        stream.write_all(&buf).await.expect("Should sent");
-                        Ok(stream)
-                    },
-                    Err(e) => { Err(e) }
-                }
-            }.await;
-
-            match stream_result {
-                Ok(stream) => {
-                    self.handle_new_connection(ctx.address().clone(), msg_dst_id, stream);
-                    let sender_addr = self.senders.get(&msg.id).expect("Shouldn`t be in this if branch");
-                    sender_addr.do_send(TcpMessage {
-                        message: serde_json::to_string(&msg.message).expect("PedidosRustMessage is serializable")
-                    });
-                }
-                Err(e) => {
-                    println!("Error trying to establish connection with id {}: {}", msg_dst_id, e);
-                }
+            if let Ok(stream) = stream_result {
+                self.handle_new_connection(ctx.address().clone(), msg.actor_identifier, stream);
+                self.send_message(&msg);
+            } else {
+                println!(
+                    "Error trying to establish connection with identifier {:?}",
+                    msg.actor_identifier
+                );
             }
         }
     }

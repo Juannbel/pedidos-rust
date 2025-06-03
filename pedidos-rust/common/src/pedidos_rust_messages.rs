@@ -1,21 +1,34 @@
+use crate::actor_identifier::ActorIdentifier;
 use actix::Message;
 use serde::{Deserialize, Serialize};
 
 #[derive(Message, Serialize, Deserialize, Debug, Clone)]
 #[rtype(result = "()")]
 pub struct NewCustomer {
-    pub id: usize,
+    pub identifier: ActorIdentifier,
     pub x: usize,
-    pub y: usize
+    pub y: usize,
 }
 
 #[derive(Message, Serialize, Deserialize, Debug, Clone)]
 #[rtype(result = "()")]
-pub struct NoRestaurantsAvailables {}
+pub struct NewRestaurant {
+    pub identifier: ActorIdentifier,
+    pub x: usize,
+    pub y: usize,
+}
+
+#[derive(Message, Serialize, Deserialize, Debug, Clone)]
+#[rtype(result = "()")]
+pub struct RestaurantConnected {
+    pub leader_identifier: ActorIdentifier,
+    // aca tambien iria info por si se reconectó
+}
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(tag = "type", content = "data")]
 pub enum PedidosRustMessage {
     NewCustomer(NewCustomer),
-    NoRestaurantsAvailables(NoRestaurantsAvailables),
+    NewRestaurant(NewRestaurant),
+    RestaurantConnected(RestaurantConnected),
 }
