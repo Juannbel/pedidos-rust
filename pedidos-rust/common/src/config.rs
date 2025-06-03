@@ -5,7 +5,7 @@ use std::error::Error;
 use std::fs;
 use std::net::SocketAddr;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ActorInfo {
     pub address: SocketAddr,
     pub x: usize,
@@ -38,6 +38,17 @@ impl Config {
             ActorType::Rider => Some(self.riders_info.get(&identifier.id)?.address),
             ActorType::Gateway => Some(self.gateway_info.1),
         }
+    }
+
+    pub fn get_info_for(&self, identifier: &ActorIdentifier) -> Option<ActorInfo> {
+        let info = match identifier.actor_type {
+            ActorType::Restaurant => Some(self.restaurants_info.get(&identifier.id)?),
+            ActorType::Customer => Some(self.customers_info.get(&identifier.id)?),
+            ActorType::Rider => Some(self.riders_info.get(&identifier.id)?),
+            ActorType::Gateway => None,
+        }?;
+
+        info.clone().into()
     }
 }
 

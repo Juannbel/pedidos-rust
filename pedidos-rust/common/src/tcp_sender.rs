@@ -1,5 +1,6 @@
 use crate::actor_identifier::ActorIdentifier;
 use crate::messages::{Disconnection, ReceivedMessage, TcpMessage};
+use crate::pedidos_rust_messages;
 use crate::pedidos_rust_messages::PedidosRustMessage;
 use crate::tcp_connections::TcpConnections;
 use actix::{Actor, ActorContext, Addr, Context, Handler, Recipient, StreamHandler};
@@ -55,6 +56,15 @@ impl StreamHandler<Result<String, std::io::Error>> for TcpSender {
 
     fn finished(&mut self, ctx: &mut Self::Context) {
         println!("{} gone", self.other_actor_identifier);
+
+        let disconnection = pedidos_rust_messages::Disconnection {
+            disconnected_actor: self.other_actor_identifier,
+        };
+
+        self.actor_addr.do_send(ReceivedMessage {
+            message: PedidosRustMessage::Disconnection(disconnection),
+        });
+
         self.connections_addr.do_send(Disconnection {
             actor_identifier: self.other_actor_identifier,
         });

@@ -20,7 +20,7 @@ impl ActorType {
         }
     }
 
-    fn to_u8(&self) -> u8 {
+    fn fmt_to_u8(&self) -> u8 {
         match self {
             ActorType::Restaurant => 0,
             ActorType::Customer => 1,
@@ -57,7 +57,7 @@ impl ActorIdentifier {
     pub fn to_bytes(&self) -> [u8; 2] {
         let mut buf = [0u8; 2];
         buf[0] = self.id as u8;
-        buf[1] = ActorType::to_u8(&self.actor_type);
+        buf[1] = ActorType::fmt_to_u8(&self.actor_type);
         buf
     }
 

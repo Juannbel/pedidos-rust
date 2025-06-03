@@ -38,16 +38,11 @@ impl Actor for TcpConnections {
         ctx.spawn(wrap_future(accept_connection(
             tcp_connections_addr,
             listener,
-            self.actor_identifier.actor_type.clone(),
         )));
     }
 }
 
-async fn accept_connection(
-    tcp_connections_addr: Addr<TcpConnections>,
-    listener: TcpListener,
-    actor_type: ActorType,
-) {
+async fn accept_connection(tcp_connections_addr: Addr<TcpConnections>, listener: TcpListener) {
     while let Ok((mut stream, _addr)) = listener.accept().await {
         let mut buf = [0u8; 2];
         stream
@@ -90,7 +85,6 @@ impl TcpConnections {
     }
 
     pub async fn connect_to_restaurant(&mut self) -> Option<ActorIdentifier> {
-        println!("{:?}", self.config.restaurants_info.keys());
         for id in self.config.restaurants_info.keys() {
             if self.actor_identifier.actor_type == ActorType::Restaurant
                 && *id == self.actor_identifier.id
@@ -187,11 +181,12 @@ async fn try_connect(
     }
 }
 
+#[allow(clippy::unused_unit)]
 #[async_handler]
 impl Handler<SendMessageToActor> for TcpConnections {
     type Result = ();
 
-    async fn handle(&mut self, msg: SendMessageToActor, ctx: &mut Context<Self>) -> Self::Result {
+    async fn handle(&mut self, msg: SendMessageToActor, _ctx: &mut Context<Self>) -> Self::Result {
         if !self.send_message(&msg) {
             let addr = self
                 .config
@@ -201,7 +196,7 @@ impl Handler<SendMessageToActor> for TcpConnections {
             let stream_result = try_connect(addr, self.actor_identifier).await;
 
             if let Ok(stream) = stream_result {
-                self.handle_new_connection(ctx.address().clone(), msg.actor_identifier, stream);
+                self.handle_new_connection(_ctx.address().clone(), msg.actor_identifier, stream);
                 self.send_message(&msg);
             } else {
                 println!(
