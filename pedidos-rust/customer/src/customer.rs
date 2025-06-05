@@ -1,11 +1,13 @@
 use actix::{Actor, Addr, AsyncContext, Context, Handler};
 use common::actor_identifier::{ActorIdentifier, ActorType};
+use common::common_states::OrderState;
 use common::config::{Config, Position};
 use common::messages::{ReceivedMessage, SendMessageToActor};
 use common::pedidos_rust_messages::{
-    AvailableRestaurants, CustomerConnected, Disconnection, NewCustomer, PedidosRustMessage, Order
+    AvailableRestaurants, CancelOrder, CancellationReason, Coordinator, CustomerConnected,
+    Disconnection, NewCustomer, Order, OrderCancelled, OrderInPreparation, OrderReady,
+    PaymentRefunded, PedidosRustMessage,
 };
-use common::common_states::OrderState;
 use common::tcp_connections::TcpConnections;
 use std::time::Duration;
 
@@ -16,7 +18,7 @@ pub(crate) struct Customer {
     position: Position,
     leader: Option<ActorIdentifier>,
     order: Option<Order>,
-    order_state: Option<OrderState>
+    pending_messages_to_leader: Vec<PedidosRustMessage>,
 }
 
 impl Customer {
@@ -42,9 +44,9 @@ impl Customer {
                 first_restaurant_identifier,
                 connections: connections.start(),
                 position: actor_info.position,
-                leader : None,
+                leader: None,
                 order: None,
-                order_state: None,
+                pending_messages_to_leader: Vec::new(),
             }
         });
 
@@ -56,6 +58,14 @@ impl Customer {
             actor_identifier: to_actor,
             message: msg,
         })
+    }
+
+    fn send_to_leader(&mut self, msg: PedidosRustMessage) {
+        if let Some(leader) = self.leader {
+            self.send_message(leader, msg);
+        } else {
+            self.pending_messages_to_leader.push(msg);
+        }
     }
 }
 
@@ -78,7 +88,10 @@ impl Actor for Customer {
 impl Handler<AvailableRestaurants> for Customer {
     type Result = ();
     fn handle(&mut self, msg: AvailableRestaurants, ctx: &mut Context<Self>) -> Self::Result {
-        println!("Ah mira vos, el lider es {}, podría pedir en cualquiera de estos restaurantes:", msg.leader);
+        println!(
+            "Ah mira vos, el lider es {}, podría pedir en cualquiera de estos restaurantes:",
+            msg.leader
+        );
         self.leader = Some(msg.leader);
         for restaurant_identifier in &msg.restaurants {
             println!("- {}", restaurant_identifier);
@@ -92,23 +105,23 @@ impl Handler<AvailableRestaurants> for Customer {
             customer_position: self.position,
             total_amount: 500,
             restaurant_position: Position(0, 0),
-            repartidor_asignado: None,
+            assigned_rider: None,
+            state: OrderState::PendingOrder,
         };
 
         self.order = Some(order.clone());
-        self.order_state = Some(OrderState::PendingOrder);
 
         self.send_message(selected_restaurant, PedidosRustMessage::Order(order));
         // enviar autorizacion de pago al gateway
 
         ctx.run_later(Duration::from_secs(2), |customer, _| {
-            if customer.order_state == Some(OrderState::PendingOrder) {
-            //if matches!(customer.order_state, Some(OrderState::PendingOrder)) {
-                println!("No me confirmaron por si o por no");
-                std::process::exit(0);
+            if let Some(order) = &customer.order {
+                if order.state == OrderState::PendingOrder {
+                    println!("Ya esperé mucho y no me confimaron la orden, me voy");
+                    std::process::exit(0);
+                }
             }
         });
-
     }
 }
 
@@ -117,15 +130,15 @@ impl Handler<CustomerConnected> for Customer {
     fn handle(&mut self, msg: CustomerConnected, _ctx: &mut Context<Self>) -> Self::Result {
         println!("I already had a pending order: {:?}", msg.order);
         self.order = Some(msg.order);
-        self.leader == Some(msg.leader);
+        self.leader = Some(msg.leader);
     }
 }
 
 impl Handler<Disconnection> for Customer {
     type Result = ();
-    fn handle(&mut self, msg: Disconnection, _ctx: &mut Context<Self>) -> Self::Result {
+    fn handle(&mut self, msg: Disconnection, ctx: &mut Context<Self>) -> Self::Result {
         println!("{} se desconectó", msg.disconnected_actor);
-        if self.leader = Some(msg.disconnected_actor) {
+        if self.leader == Some(msg.disconnected_actor) {
             println!("Justo era el lider, espero que me avisen cuando haya un nuevo coordinator");
             self.leader = None;
         }
@@ -134,27 +147,82 @@ impl Handler<Disconnection> for Customer {
 
 impl Handler<OrderInPreparation> for Customer {
     type Result = ();
-    fn handle(&mut self, msg: OrderInPreparation, _ctx: &mut Context<Self>) -> Self::Result {
-        println("recibí una orden: {}", msg.order);
+    fn handle(&mut self, _msg: OrderInPreparation, ctx: &mut Context<Self>) -> Self::Result {
+        println!("Me avisan que ya estan preparando mi orden");
+        if let Some(order) = &mut self.order {
+            order.state = OrderState::PreparingOrder;
+        }
+
+        ctx.run_later(Duration::from_secs(2), |customer, _| {
+            if let Some(order) = &customer.order {
+                if order.state == OrderState::PreparingOrder {
+                    println!("Ya esperé mucho y no me prepararon la orden, le aviso al restaurante que le pedi y al lider y espero mi refund");
+                    let cancel = CancelOrder {
+                        order: order.clone(),
+                        reason: CancellationReason::RestaurantUnavailable
+                    };
+
+                    customer.send_message(order.restaurant_identifier, PedidosRustMessage::CancelOrder(cancel.clone()));
+                    customer.send_to_leader(PedidosRustMessage::CancelOrder(cancel));
+                }
+            }
+        });
     }
 }
 
 impl Handler<OrderReady> for Customer {
     type Result = ();
-    fn handle(&mut self, msg: OrderReady, _ctx: &mut Context<Self>) -> Self::Result {
-        println("Me avisan que esta la orden ready");
+    fn handle(&mut self, msg: OrderReady, ctx: &mut Context<Self>) -> Self::Result {
+        println!("Me avisan que esta la orden ready");
+        if let Some(order) = &mut self.order {
+            order.state = OrderState::ReadyOrder
+        }
+
+        ctx.run_later(Duration::from_secs(2), |customer, _| {
+            if let Some(order) = &customer.order {
+                if order.state == OrderState::ReadyOrder {
+                    println!("Parece que no encuentran repartidor pero no me cancelaron la orden, la cancelo yo y espero un refund");
+                    let cancel = CancelOrder {
+                        order: order.clone(),
+                        reason: CancellationReason::Other("Waited too long".to_string()),
+                    };
+
+                    customer.send_message(order.restaurant_identifier, PedidosRustMessage::CancelOrder(cancel.clone()));
+
+                    customer.send_to_leader(PedidosRustMessage::CancelOrder(cancel));
+                }
+            }
+        });
     }
-
-
-
-        self.order_state = Some(OrderState::ReadyOrder)     
 }
+
+impl Handler<OrderCancelled> for Customer {
     type Result = ();
     fn handle(&mut self, msg: OrderCancelled, _ctx: &mut Context<Self>) -> Self::Result {
-        println("Se cancelo la orden: {}", msg.reason);
+        println!("Se cancelo la orden porque: {:?}", msg.reason);
+        println!("Voy a esperar el refund");
     }
 }
 
+impl Handler<Coordinator> for Customer {
+    type Result = ();
+    fn handle(&mut self, msg: Coordinator, _ctx: &mut Context<Self>) -> Self::Result {
+        println!("{} es el nuevo lider", msg.new_leader);
+        self.leader = Some(msg.new_leader);
+        for message in self.pending_messages_to_leader.clone() {
+            self.send_message(msg.new_leader, message);
+        }
+        self.pending_messages_to_leader.clear();
+    }
+}
+
+impl Handler<PaymentRefunded> for Customer {
+    type Result = ();
+    fn handle(&mut self, _msg: PaymentRefunded, _ctx: &mut Context<Self>) -> Self::Result {
+        println!("Recibí un refund del gateway, ahora si me voy tranquilo");
+        std::process::exit(0);
+    }
+}
 
 impl Handler<ReceivedMessage> for Customer {
     type Result = ();
@@ -162,22 +230,28 @@ impl Handler<ReceivedMessage> for Customer {
         match msg.message {
             PedidosRustMessage::AvailableRestaurants(available_restaurants) => {
                 ctx.address().do_send(available_restaurants)
-            },
-            PedidosRustMessage::CustomerConnected(customer_conected) => {
-                ctx.address().do_send(customer_conected)
-            },
+            }
+            PedidosRustMessage::CustomerConnected(customer_connected) => {
+                ctx.address().do_send(customer_connected)
+            }
             PedidosRustMessage::Disconnection(disconnection) => {
                 ctx.address().do_send(disconnection);
-            },
+            }
             PedidosRustMessage::OrderInPreparation(order_in_prep) => {
                 ctx.address().do_send(order_in_prep);
-            },
+            }
             PedidosRustMessage::OrderReady(order_ready) => {
                 ctx.address().do_send(order_ready);
-            },
+            }
             PedidosRustMessage::OrderCancelled(order_cancelled) => {
                 ctx.address().do_send(order_cancelled);
-            },
+            }
+            PedidosRustMessage::Coordinator(coordinator) => {
+                ctx.address().do_send(coordinator);
+            }
+            PedidosRustMessage::PaymentRefunded(refunded) => {
+                ctx.address().do_send(refunded);
+            }
 
             _ => println!("Unexpected message"),
         }

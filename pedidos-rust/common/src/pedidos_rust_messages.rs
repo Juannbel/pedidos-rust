@@ -60,7 +60,8 @@ pub struct Order {
     pub customer_position: Position,
     pub total_amount: usize,
     // id del repartido asignado (None si no se asignó todavia)
-    pub repartidor_asignado: Option<usize>,
+    pub assigned_rider: Option<usize>,
+    pub state: OrderState
 }
 
 #[derive(Message, Serialize, Deserialize, Debug, Clone)]
@@ -181,7 +182,7 @@ pub struct RiderStatus {
 #[derive(Message, Serialize, Deserialize, Debug, Clone)]
 #[rtype(result = "()")]
 pub struct NewRider {
-    pub repartidor: ActorIdentifier,
+    pub rider: ActorIdentifier,
     pub position: Position,
 }
 
