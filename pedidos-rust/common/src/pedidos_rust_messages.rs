@@ -182,6 +182,7 @@ pub struct RiderStatus {
 #[rtype(result = "()")]
 pub struct NewRider {
     pub rider: ActorIdentifier,
+    pub rider: ActorIdentifier,
     pub position: Position,
 }
 
