@@ -411,7 +411,7 @@ Ante una caída de un restaurante que posteriormente se reconecta, el líder le 
 Por cada cambio de estado de un pedido, ya sea porque se terminó de preparar, es un pedido nuevo, etc, los restaurantes deberán entonces comunicar este cambio de estado para que actualice su backup
 
 El punto de falla es entonces que se caiga el restaurante líder, perdiendo su información de pedidos, para evitar esto el líder elegirá tener un restaurante de réplica,
-para elegirlo, toma el restaurante conectado de mayor ID (si el lider se cae, es el que al momento tiene más chances de ser el líder).
+para elegirlo, toma el primer restaurante con el que se conecte, para tener una replicca lo mas rapido posible.
 
 Al elegir la réplica, el líder le enviará su información de pedidos. Y luego por cada cambio de estado de su información de pedidos, le enviará una actualización.
 
