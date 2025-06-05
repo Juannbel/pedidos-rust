@@ -308,6 +308,7 @@ struct DevolverPago {
 El gateway, al procesar el mensaje, le avisa al comensal que se le devolvió el dinero con el siguiente mensaje, aquí el comensal ya puede desconectarse.
 ```rust
 struct PagoDevuelto {}
+```
 
 ![Aceptar repartidor](./img/aceptar-repartidor.svg)
 
