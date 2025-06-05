@@ -13,9 +13,19 @@ pub struct NewCustomer {
     pub position: Position,
 }
 
+// If the customer reconnects and has an active order
+#[derive(Message, Serialize, Deserialize, Debug, Clone)]
+#[rtype(result = "()")]
+pub struct CustomerConnected {
+    pub leader: ActorIdentifier,
+    pub order: Order
+}
+
+// If the customer connects and doesn't have an order
 #[derive(Message, Serialize, Deserialize, Debug, Clone)]
 #[rtype(result = "()")]
 pub struct AvailableRestaurants {
+    pub leader: ActorIdentifier,
     pub restaurants: Vec<ActorIdentifier>,
 }
 
@@ -30,7 +40,8 @@ pub struct NewRestaurant {
 #[rtype(result = "()")]
 pub struct RestaurantConnected {
     pub leader_identifier: ActorIdentifier,
-    // aca tambien iria info por si se reconectó
+    // if its a reconnection, the orders info is Some
+    pub info: Option<RestaurantOrdersInfo>,
 }
 
 #[derive(Message, Serialize, Deserialize, Debug, Clone)]
@@ -215,6 +226,7 @@ pub struct OkCoordinator {}
 #[serde(tag = "type", content = "data")]
 pub enum PedidosRustMessage {
     NewCustomer(NewCustomer),
+    CustomerConnected(CustomerConnected),
     NewRestaurant(NewRestaurant),
     RestaurantConnected(RestaurantConnected),
     AvailableRestaurants(AvailableRestaurants),
