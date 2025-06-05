@@ -1,4 +1,5 @@
 pub mod actor_identifier;
+pub mod common_states;
 pub mod config;
 pub mod messages;
 pub mod pedidos_rust_messages;

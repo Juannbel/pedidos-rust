@@ -5,15 +5,22 @@ use restaurant::Restaurant;
 #[actix_rt::main]
 async fn main() {
     let args: Vec<String> = std::env::args().collect();
-
-    let id = if args.len() > 2 {
-        args[1].parse::<usize>().expect("El ID debe ser un número")
-    } else {
-        eprintln!("Uso: cargo run -- <id>");
+    if args.len() < 3 {
+        eprintln!("Uso: cargo run -- <id> <config_path>");
         std::process::exit(1);
-    };
+    }
 
-    let config_path = args[2].parse::<String>().expect("El ID debe ser un número");
+    let id = args[1].parse::<usize>().unwrap_or_else(|_| {
+        eprintln!("El ID debe ser un número");
+        eprintln!("Uso: cargo run -- <id> <config_path>");
+        std::process::exit(1);
+    });
+
+    let config_path = args[2].clone();
+    if !std::path::Path::new(&config_path).exists() {
+        eprintln!("El archivo de configuración no existe: {}", config_path);
+        std::process::exit(1);
+    }
 
     let config = Config::load_from(config_path).expect("");
 

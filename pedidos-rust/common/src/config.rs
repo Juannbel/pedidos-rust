@@ -1,15 +1,17 @@
 use crate::actor_identifier::{ActorIdentifier, ActorType};
-use serde::{Deserialize, Deserializer, de};
+use serde::{Deserialize, Deserializer, Serialize, de};
 use std::collections::HashMap;
 use std::error::Error;
 use std::fs;
 use std::net::SocketAddr;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Position(pub usize, pub usize);
+
 #[derive(Debug, Clone)]
 pub struct ActorInfo {
     pub address: SocketAddr,
-    pub x: usize,
-    pub y: usize,
+    pub position: Position,
 }
 
 #[derive(Debug)]
@@ -102,8 +104,7 @@ fn to_map<E: de::Error>(list: Vec<RawActor>) -> Result<HashMap<usize, ActorInfo>
                 a.id,
                 ActorInfo {
                     address: addr,
-                    x,
-                    y,
+                    position: Position(x, y),
                 },
             ))
         })

@@ -1,16 +1,17 @@
 use actix::{Actor, Addr, AsyncContext, Context, Handler};
 use common::actor_identifier::{ActorIdentifier, ActorType};
-use common::config::Config;
+use common::config::{Config, Position};
 use common::messages::{ReceivedMessage, SendMessageToActor};
-use common::pedidos_rust_messages::{AvailableRestaurants, NewCustomer, PedidosRustMessage};
+use common::pedidos_rust_messages::{
+    AvailableRestaurants, Disconnection, NewCustomer, PedidosRustMessage,
+};
 use common::tcp_connections::TcpConnections;
 
 pub(crate) struct Customer {
     identifier: ActorIdentifier,
     first_restaurant_identifier: ActorIdentifier,
     connections: Addr<TcpConnections>,
-    x: usize,
-    y: usize,
+    position: Position,
 }
 
 impl Customer {
@@ -35,8 +36,7 @@ impl Customer {
                 identifier,
                 first_restaurant_identifier,
                 connections: connections.start(),
-                x: actor_info.x,
-                y: actor_info.y,
+                position: actor_info.position,
             }
         });
 
@@ -57,8 +57,7 @@ impl Actor for Customer {
     fn started(&mut self, _ctx: &mut Context<Self>) {
         let new_customer = NewCustomer {
             identifier: self.identifier,
-            x: self.x,
-            y: self.y,
+            position: self.position,
         };
 
         self.send_message(
@@ -78,6 +77,13 @@ impl Handler<AvailableRestaurants> for Customer {
     }
 }
 
+impl Handler<Disconnection> for Customer {
+    type Result = ();
+    fn handle(&mut self, msg: Disconnection, _ctx: &mut Context<Self>) -> Self::Result {
+        println!("{} se desconectó", msg.disconnected_actor);
+    }
+}
+
 impl Handler<ReceivedMessage> for Customer {
     type Result = ();
     fn handle(&mut self, msg: ReceivedMessage, ctx: &mut Context<Self>) -> Self::Result {
@@ -85,6 +91,10 @@ impl Handler<ReceivedMessage> for Customer {
             PedidosRustMessage::AvailableRestaurants(available_restaurants) => {
                 ctx.address().do_send(available_restaurants)
             }
+            PedidosRustMessage::Disconnection(disconnection) => {
+                ctx.address().do_send(disconnection);
+            }
+
             _ => println!("Unexpected message"),
         }
     }

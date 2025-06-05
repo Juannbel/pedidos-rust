@@ -1,6 +1,6 @@
 use actix::{Actor, Addr, AsyncContext, Context, Handler};
 use common::actor_identifier::{ActorIdentifier, ActorType};
-use common::config::Config;
+use common::config::{Config, Position};
 use common::{
     messages::{ReceivedMessage, SendMessageToActor},
     pedidos_rust_messages::{
@@ -9,13 +9,12 @@ use common::{
     },
     tcp_connections::TcpConnections,
 };
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 pub(crate) struct Restaurant {
     actor_identifier: ActorIdentifier,
-    connected_restaurants: HashSet<ActorIdentifier>,
-    x: usize,
-    y: usize,
+    connected_restaurants: HashMap<ActorIdentifier, Position>,
+    position: common::config::Position,
     first_restaurant_identifier: Option<ActorIdentifier>,
     connections: Addr<TcpConnections>,
     leader_identifier: Option<ActorIdentifier>,
@@ -32,15 +31,14 @@ impl Restaurant {
             .map_err(|_| "Id already in use".to_string())?;
 
         let first_restaurant_identifier = connections.connect_to_restaurant().await;
-        let mut connected_restaurants = HashSet::new();
-        connected_restaurants.insert(actor_identifier);
+        let mut connected_restaurants = HashMap::new();
+        connected_restaurants.insert(actor_identifier, actor_info.position);
         let my_addr = Restaurant::create(move |ctx| {
             connections.set_actor_addr(ctx.address().recipient());
             Self {
                 actor_identifier,
                 connected_restaurants,
-                x: actor_info.x,
-                y: actor_info.y,
+                position: actor_info.position,
                 first_restaurant_identifier,
                 connections: connections.start(),
                 leader_identifier: None,
@@ -67,9 +65,12 @@ impl Handler<NewCustomer> for Restaurant {
     fn handle(&mut self, msg: NewCustomer, _ctx: &mut Context<Self>) -> Self::Result {
         if let Some(leader_id) = self.leader_identifier {
             if leader_id == self.actor_identifier {
-                println!("New {} en x: {} e y: {}", msg.identifier, msg.x, msg.y);
+                println!(
+                    "New {} en x: {} e y: {}",
+                    msg.identifier, msg.position.0, msg.position.1
+                );
                 let available = AvailableRestaurants {
-                    restaurants: self.connected_restaurants.clone().into_iter().collect(),
+                    restaurants: self.connected_restaurants.clone().into_keys().collect(),
                 };
 
                 self.send_message(
@@ -88,8 +89,12 @@ impl Handler<NewRestaurant> for Restaurant {
     fn handle(&mut self, msg: NewRestaurant, _ctx: &mut Context<Self>) -> Self::Result {
         if let Some(leader_identifier) = self.leader_identifier {
             if self.is_leader() {
-                println!("New {} en x: {} e y: {}", msg.identifier, msg.x, msg.y);
-                self.connected_restaurants.insert(msg.identifier);
+                println!(
+                    "New {} en x: {} e y: {}",
+                    msg.identifier, msg.restaurant_position.0, msg.restaurant_position.1
+                );
+                self.connected_restaurants
+                    .insert(msg.identifier, msg.restaurant_position);
                 let connected = RestaurantConnected { leader_identifier };
                 self.send_message(
                     msg.identifier,
@@ -154,8 +159,7 @@ impl Actor for Restaurant {
         if let Some(first_restaurant_identifier) = self.first_restaurant_identifier {
             let new_restaurant = NewRestaurant {
                 identifier: self.actor_identifier,
-                x: self.x,
-                y: self.y,
+                restaurant_position: self.position,
             };
 
             println!("Sending my info to first restaurant I connected to");
