@@ -60,7 +60,8 @@ pub struct Order {
     pub customer_position: Position,
     pub total_amount: usize,
     // id del repartido asignado (None si no se asignó todavia)
-    pub repartidor_asignado: Option<usize>,
+    pub assigned_rider: Option<ActorIdentifier>,
+    pub state: OrderState,
 }
 
 #[derive(Message, Serialize, Deserialize, Debug, Clone)]
@@ -119,7 +120,6 @@ pub struct SearchRider {
     pub is_retry: bool,
 }
 
-// mensaje que envía el restaurante al comensal cuando su pedido esta listo
 #[derive(Message, Serialize, Deserialize, Debug, Clone)]
 #[rtype(result = "()")]
 pub struct OrderCancelled {
@@ -173,7 +173,7 @@ pub struct ReleasePayment {
 #[derive(Message, Serialize, Deserialize, Debug, Clone)]
 #[rtype(result = "()")]
 pub struct RiderStatus {
-    pub rider_id: usize,
+    pub rider: ActorIdentifier,
     pub state: RiderState,
     pub position: Position,
 }
@@ -181,7 +181,7 @@ pub struct RiderStatus {
 #[derive(Message, Serialize, Deserialize, Debug, Clone)]
 #[rtype(result = "()")]
 pub struct NewRider {
-    pub repartidor: ActorIdentifier,
+    pub rider: ActorIdentifier,
     pub position: Position,
 }
 

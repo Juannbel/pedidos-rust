@@ -6,7 +6,7 @@ use crate::{config::Position, pedidos_rust_messages::Order};
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub enum RiderState {
-    Free,
+    Free(Position),
     /// If a rider is in this state, they are waiting for confirmation of a job and do not accept other offers.
     WaitingConfirmation(Order),
     GoingToPickUpOrder(Order),

@@ -3,7 +3,7 @@ use common::actor_identifier::{ActorIdentifier, ActorType};
 use common::config::{Config, Position};
 use common::messages::{ReceivedMessage, SendMessageToActor};
 use common::pedidos_rust_messages::{
-    AvailableRestaurants, CustomerConnected, Disconnection, NewCustomer, PedidosRustMessage, Order
+    AvailableRestaurants, CustomerConnected, Disconnection, NewCustomer, Order, OrderCancelled, PedidosRustMessage
 };
 use common::common_states::OrderState;
 use common::tcp_connections::TcpConnections;
@@ -92,7 +92,7 @@ impl Handler<AvailableRestaurants> for Customer {
             customer_position: self.position,
             total_amount: 500,
             restaurant_position: Position(0, 0),
-            repartidor_asignado: None,
+            assigned_rider: None,
         };
 
         self.order = Some(order.clone());
@@ -121,39 +121,42 @@ impl Handler<CustomerConnected> for Customer {
     }
 }
 
-impl Handler<Disconnection> for Customer {
-    type Result = ();
-    fn handle(&mut self, msg: Disconnection, _ctx: &mut Context<Self>) -> Self::Result {
-        println!("{} se desconectó", msg.disconnected_actor);
-        if self.leader = Some(msg.disconnected_actor) {
-            println!("Justo era el lider, espero que me avisen cuando haya un nuevo coordinator");
-            self.leader = None;
-        }
-    }
-}
-
-impl Handler<OrderInPreparation> for Customer {
-    type Result = ();
-    fn handle(&mut self, msg: OrderInPreparation, _ctx: &mut Context<Self>) -> Self::Result {
-        println("recibí una orden: {}", msg.order);
-    }
-}
-
-impl Handler<OrderReady> for Customer {
-    type Result = ();
-    fn handle(&mut self, msg: OrderReady, _ctx: &mut Context<Self>) -> Self::Result {
-        println("Me avisan que esta la orden ready");
-    }
-
-
-
-        self.order_state = Some(OrderState::ReadyOrder)     
-}
-    type Result = ();
-    fn handle(&mut self, msg: OrderCancelled, _ctx: &mut Context<Self>) -> Self::Result {
-        println("Se cancelo la orden: {}", msg.reason);
-    }
-}
+//impl Handler<Disconnection> for Customer {
+//    type Result = ();
+//    fn handle(&mut self, msg: Disconnection, _ctx: &mut Context<Self>) -> Self::Result {
+//        println!("{} se desconectó", msg.disconnected_actor);
+//        if self.leader = Some(msg.disconnected_actor) {
+//            println!("Justo era el lider, espero que me avisen cuando haya un nuevo coordinator");
+//            self.leader = None;
+//        }
+//    }
+//}
+//
+//impl Handler<OrderInPreparation> for Customer {
+//    type Result = ();
+//    fn handle(&mut self, msg: OrderInPreparation, _ctx: &mut Context<Self>) -> Self::Result {
+//        println!("recibí una orden: {}", msg.order);
+//    }
+//}
+//
+//impl Handler<OrderReady> for Customer {
+//    type Result = ();
+//    fn handle(&mut self, msg: OrderReady, _ctx: &mut Context<Self>) -> Self::Result {
+//        println!("Me avisan que esta la orden ready");
+//        self.order_state = Some(OrderState::ReadyOrder);
+//        ()
+//    }
+//
+//
+//
+//}
+//
+//impl Handler<OrderCancelled> for Customer {
+//    type Result = ();
+//    fn handle(&mut self, msg: OrderCancelled, _ctx: &mut Context<Self>) -> Self::Result {
+//        println!("Se cancelo la orden: {}", msg.reason)
+//    }
+//}
 
 
 impl Handler<ReceivedMessage> for Customer {
@@ -166,18 +169,18 @@ impl Handler<ReceivedMessage> for Customer {
             PedidosRustMessage::CustomerConnected(customer_conected) => {
                 ctx.address().do_send(customer_conected)
             },
-            PedidosRustMessage::Disconnection(disconnection) => {
-                ctx.address().do_send(disconnection);
-            },
-            PedidosRustMessage::OrderInPreparation(order_in_prep) => {
-                ctx.address().do_send(order_in_prep);
-            },
-            PedidosRustMessage::OrderReady(order_ready) => {
-                ctx.address().do_send(order_ready);
-            },
-            PedidosRustMessage::OrderCancelled(order_cancelled) => {
-                ctx.address().do_send(order_cancelled);
-            },
+            //PedidosRustMessage::Disconnection(disconnection) => {
+            //    ctx.address().do_send(disconnection);
+            //},
+            //PedidosRustMessage::OrderInPreparation(order_in_prep) => {
+            //    ctx.address().do_send(order_in_prep);
+            //},
+            //PedidosRustMessage::OrderReady(order_ready) => {
+            //    ctx.address().do_send(order_ready);
+            //},
+            //PedidosRustMessage::OrderCancelled(order_cancelled) => {
+            //    ctx.address().do_send(order_cancelled);
+            //},
 
             _ => println!("Unexpected message"),
         }

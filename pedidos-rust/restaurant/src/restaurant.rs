@@ -1,12 +1,13 @@
 use actix::{Actor, Addr, AsyncContext, Context, Handler};
 use common::actor_identifier::{ActorIdentifier, ActorType};
-use common::common_states::RestaurantOrdersInfo;
+use common::common_states::{RestaurantOrdersInfo, RiderState};
 use common::config::{Config, Position};
+use common::pedidos_rust_messages::{NewRider, RiderConnected, RiderStatus};
 use common::{
     messages::{ReceivedMessage, SendMessageToActor},
     pedidos_rust_messages::{
         AvailableRestaurants, Disconnection, NewCustomer, NewRestaurant, PedidosRustMessage,
-        RestaurantConnected,
+        RestaurantConnected, CustomerConnected, Order
     },
     tcp_connections::TcpConnections,
 };
@@ -17,6 +18,7 @@ pub(crate) struct Restaurant {
     order_info: RestaurantOrdersInfo,
     // Info about connected restaurants, just for leader restaurant
     connected_restaurants: HashMap<ActorIdentifier, RestaurantOrdersInfo>, 
+    connected_riders: HashMap<ActorIdentifier, RiderState>, 
     position: Position,
     first_restaurant_identifier: Option<ActorIdentifier>,
     connections: Addr<TcpConnections>,
@@ -40,6 +42,7 @@ impl Restaurant {
                 actor_identifier,
                 order_info: RestaurantOrdersInfo::default(),
                 connected_restaurants: HashMap::new(),
+                connected_riders: HashMap::new(),
                 position: actor_info.position,
                 first_restaurant_identifier,
                 connections: connections.start(),
@@ -62,50 +65,75 @@ impl Restaurant {
     }
 
     fn check_restaurant_already_connected(&mut self, restaurant_identifier: &ActorIdentifier){
-        if self.connected_restaurants.contains_key(restaurant_identifier) {
-            println!("Restaurant {} is already connected", restaurant_identifier);
-            self.send_message(
-                *restaurant_identifier,
-                PedidosRustMessage::RestaurantConnected(RestaurantConnected {
-                    leader_identifier: self.actor_identifier,
-                    info: self.connected_restaurants.get(restaurant_identifier).cloned(),
-                }),
-            );
-        } else {
-            self.connected_restaurants.insert(
-                *restaurant_identifier,
-                RestaurantOrdersInfo::default(),
-            );
-            println!("Restaurant {} connected", restaurant_identifier);
-            self.send_message(
-            *restaurant_identifier, 
+        let result = self.connected_restaurants.get(restaurant_identifier).cloned();
+        self.connected_restaurants.entry(*restaurant_identifier).or_insert(RestaurantOrdersInfo::default());
+        self.send_message(
+            *restaurant_identifier,
             PedidosRustMessage::RestaurantConnected(RestaurantConnected {
                 leader_identifier: self.actor_identifier,
-                info: None,
-            })
+                info: result,
+            }),
         );
+    }   
 
+    fn customer_already_connected(&mut self, customer_identifier: &ActorIdentifier) -> Option<Order> {
+        for (_restaurant_identifier, orders_info) in self.connected_restaurants.iter() {
+            if let Some(found_order) = orders_info.unconfirmed_orders.get(&customer_identifier.id)
+            .or_else(|| orders_info.orders_in_preparation.get(&customer_identifier.id))
+            .or_else(|| orders_info.orders_ready_for_pickup.get(&customer_identifier.id))
+            .or_else(|| orders_info.picked_up_orders.get(&customer_identifier.id)) {
+                return Some(found_order.clone());
+            }
         }
+        None
+    }
+
+    fn check_customer_has_an_order(&mut self, customer_identifier: &ActorIdentifier){
+        
+        if let Some(order) = self.customer_already_connected(customer_identifier) {
+            println!("Customer {} has an order at restaurant {}", customer_identifier, customer_identifier);
+            self.send_message(
+                *customer_identifier,
+                PedidosRustMessage::CustomerConnected(CustomerConnected {
+                    leader: self.actor_identifier,
+                    order: order.clone(),
+                }),
+            );
+            return;
+        }
+
+        let available = AvailableRestaurants {
+            leader: self.actor_identifier,
+            restaurants: self.connected_restaurants.clone().into_keys().collect(),
+        };
+        self.send_message(
+            *customer_identifier,
+            PedidosRustMessage::AvailableRestaurants(available),
+        )
+    }   
+
+    fn check_rider_already_connected(&mut self, rider_identifier: &ActorIdentifier){
+        self.connected_riders.entry(*rider_identifier).or_insert(RiderState::Free(Position(0, 0)));
+        self.send_message(
+            *rider_identifier,
+            PedidosRustMessage::RiderConnected(RiderConnected {
+                    leader: self.actor_identifier,
+                    rider_state: self.connected_riders.get(rider_identifier).cloned().expect("Rider state should be present"),
+                }),
+        );
     }   
 }
+
 impl Handler<NewCustomer> for Restaurant {
     type Result = ();
     fn handle(&mut self, msg: NewCustomer, _ctx: &mut Context<Self>) -> Self::Result {
         if let Some(leader_id) = self.leader_identifier {
             if leader_id == self.actor_identifier {
                 println!(
-                    "New {} en x: {} e y: {}",
+                    "New customer {} en x: {} e y: {}",
                     msg.identifier, msg.position.0, msg.position.1
                 );
-                let available = AvailableRestaurants {
-                    leader: self.actor_identifier,
-                    restaurants: self.connected_restaurants.clone().into_keys().collect(),
-                };
-
-                self.send_message(
-                    msg.identifier,
-                    PedidosRustMessage::AvailableRestaurants(available),
-                )
+                self.check_customer_has_an_order(&msg.identifier);
             } else {
                 self.send_message(leader_id, PedidosRustMessage::NewCustomer(msg));
             }
@@ -125,12 +153,33 @@ impl Handler<NewRestaurant> for Restaurant {
         if let Some(leader_identifier) = self.leader_identifier {
             if self.is_leader() {
                 println!(
-                    "New {} en x: {} e y: {}",
+                    "New restaurant {} en x: {} e y: {}",
                     msg.identifier, msg.restaurant_position.0, msg.restaurant_position.1
                 );
                 self.check_restaurant_already_connected(&msg.identifier);
             } else {
                 self.send_message(leader_identifier, PedidosRustMessage::NewRestaurant(msg));
+            }
+        } else {
+            // probablemente haya que guardarse el mensaje de alguna forma
+            // y cuando sepamos quien es el lider lo reenviamos
+            println!("No leader yet");
+        }
+    }
+}
+
+impl Handler<NewRider> for Restaurant {
+    type Result = ();
+    fn handle(&mut self, msg: NewRider, _ctx: &mut Context<Self>) -> Self::Result {
+        if let Some(leader_identifier) = self.leader_identifier {
+            if self.is_leader() {
+                println!(
+                    "New rider {} en x: {} e y: {}",
+                    msg.rider, msg.position.0, msg.position.1
+                );
+                self.check_rider_already_connected(&msg.rider);
+            } else {
+                self.send_message(leader_identifier, PedidosRustMessage::NewRider(msg));
             }
         } else {
             // probablemente haya que guardarse el mensaje de alguna forma
@@ -146,6 +195,19 @@ impl Handler<RestaurantConnected> for Restaurant {
         println!("Now I know who the leader is: {}", msg.leader_identifier);
         self.leader_identifier = Some(msg.leader_identifier);
         // podria ver si tenia mensajes para enviar al lider y enviarlos
+    }
+}
+
+impl Handler<RiderStatus> for Restaurant {
+    type Result = ();
+    fn handle(&mut self, msg: RiderStatus, _ctx: &mut Context<Self>) -> Self::Result {
+        if self.is_leader() {
+            println!(
+                "Rider {} is now {:?} at position ({}, {})",
+                msg.rider, msg.state, msg.position.0, msg.position.1
+            );
+            self.connected_riders.insert(msg.rider, msg.state);
+        } 
     }
 }
 
@@ -167,11 +229,10 @@ impl Handler<ReceivedMessage> for Restaurant {
     fn handle(&mut self, msg: ReceivedMessage, ctx: &mut Context<Self>) -> Self::Result {
         match msg.message {
             PedidosRustMessage::NewCustomer(new_customer) => ctx.address().do_send(new_customer),
-            PedidosRustMessage::CustomerConnected(customer_connected) => ctx.address().do_send(customer_connected),
+            PedidosRustMessage::NewRider(new_rider) => ctx.address().do_send(new_rider),
             PedidosRustMessage::NewRestaurant(new_restaurant) => ctx.address().do_send(new_restaurant),
             PedidosRustMessage::RestaurantConnected(restaurant_connected) => ctx.address().do_send(restaurant_connected),
-            PedidosRustMessage::NewRider(new_rider) => ctx.address().do_send(new_rider),
-            PedidosRustMessage::RiderConnected(rider_connected) => ctx.address().do_send(rider_connected),
+            PedidosRustMessage::RiderStatus(rider_status) => ctx.address().do_send(rider_status),
             PedidosRustMessage::Disconnection(disconnection) => ctx.address().do_send(disconnection),
             PedidosRustMessage::PaymentAuthorizationResponse(payment_response) =>ctx.address().do_send(payment_response),
             PedidosRustMessage::Order(order) =>ctx.address().do_send(order),
@@ -183,6 +244,7 @@ impl Handler<ReceivedMessage> for Restaurant {
             PedidosRustMessage::Coordinator(coordinator) =>ctx.address().do_send(coordinator),            
             PedidosRustMessage::OkCoordinator(ok_coordinator) =>ctx.address().do_send(ok_coordinator),            
             PedidosRustMessage::InitialBackup(initial_backup) =>ctx.address().do_send(initial_backup),            
+            PedidosRustMessage::BackupUpdate(backup_update) =>ctx.address().do_send(backup_update),
             PedidosRustMessage::CancelOrder(cancel_order) =>ctx.address().do_send(cancel_order),            
             _ => println!("Unexpected message"),
         }
