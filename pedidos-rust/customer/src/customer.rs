@@ -136,7 +136,7 @@ impl Handler<CustomerConnected> for Customer {
 
 impl Handler<Disconnection> for Customer {
     type Result = ();
-    fn handle(&mut self, msg: Disconnection, ctx: &mut Context<Self>) -> Self::Result {
+    fn handle(&mut self, msg: Disconnection, _ctx: &mut Context<Self>) -> Self::Result {
         println!("{} se desconectó", msg.disconnected_actor);
         if self.leader == Some(msg.disconnected_actor) {
             println!("Justo era el lider, espero que me avisen cuando haya un nuevo coordinator");
@@ -172,7 +172,7 @@ impl Handler<OrderInPreparation> for Customer {
 
 impl Handler<OrderReady> for Customer {
     type Result = ();
-    fn handle(&mut self, msg: OrderReady, ctx: &mut Context<Self>) -> Self::Result {
+    fn handle(&mut self, _msg: OrderReady, ctx: &mut Context<Self>) -> Self::Result {
         println!("Me avisan que esta la orden ready");
         if let Some(order) = &mut self.order {
             order.state = OrderState::ReadyOrder

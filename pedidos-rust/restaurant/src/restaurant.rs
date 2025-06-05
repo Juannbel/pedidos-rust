@@ -234,18 +234,18 @@ impl Handler<ReceivedMessage> for Restaurant {
             PedidosRustMessage::RestaurantConnected(restaurant_connected) => ctx.address().do_send(restaurant_connected),
             PedidosRustMessage::RiderStatus(rider_status) => ctx.address().do_send(rider_status),
             PedidosRustMessage::Disconnection(disconnection) => ctx.address().do_send(disconnection),
-            PedidosRustMessage::PaymentAuthorizationResponse(payment_response) =>ctx.address().do_send(payment_response),
-            PedidosRustMessage::Order(order) =>ctx.address().do_send(order),
-            PedidosRustMessage::SearchRider(search_rider) =>ctx.address().do_send(search_rider),            
-            PedidosRustMessage::AcceptDelivery(accept_delivery) =>ctx.address().do_send(accept_delivery),            
-            PedidosRustMessage::PickupOrder(pickup_order) =>ctx.address().do_send(pickup_order),            
-            PedidosRustMessage::BackupUpdate(backup_update) =>ctx.address().do_send(backup_update),            
-            PedidosRustMessage::Election(election) =>ctx.address().do_send(election),            
-            PedidosRustMessage::Coordinator(coordinator) =>ctx.address().do_send(coordinator),            
-            PedidosRustMessage::OkCoordinator(ok_coordinator) =>ctx.address().do_send(ok_coordinator),            
-            PedidosRustMessage::InitialBackup(initial_backup) =>ctx.address().do_send(initial_backup),            
-            PedidosRustMessage::BackupUpdate(backup_update) =>ctx.address().do_send(backup_update),
-            PedidosRustMessage::CancelOrder(cancel_order) =>ctx.address().do_send(cancel_order),            
+            //PedidosRustMessage::PaymentAuthorizationResponse(payment_response) =>ctx.address().do_send(payment_response),
+            //PedidosRustMessage::Order(order) =>ctx.address().do_send(order),
+            //PedidosRustMessage::SearchRider(search_rider) =>ctx.address().do_send(search_rider),            
+            //PedidosRustMessage::AcceptDelivery(accept_delivery) =>ctx.address().do_send(accept_delivery),            
+            //PedidosRustMessage::PickupOrder(pickup_order) =>ctx.address().do_send(pickup_order),            
+            //PedidosRustMessage::BackupUpdate(backup_update) =>ctx.address().do_send(backup_update),            
+            //PedidosRustMessage::Election(election) =>ctx.address().do_send(election),            
+            //PedidosRustMessage::Coordinator(coordinator) =>ctx.address().do_send(coordinator),            
+            //PedidosRustMessage::OkCoordinator(ok_coordinator) =>ctx.address().do_send(ok_coordinator),            
+            //PedidosRustMessage::InitialBackup(initial_backup) =>ctx.address().do_send(initial_backup),            
+            //PedidosRustMessage::BackupUpdate(backup_update) =>ctx.address().do_send(backup_update),
+            //PedidosRustMessage::CancelOrder(cancel_order) =>ctx.address().do_send(cancel_order),            
             _ => println!("Unexpected message"),
         }
     }
@@ -269,6 +269,10 @@ impl Actor for Restaurant {
         } else {
             println!("No first_restaurant id detected. Should be leader");
             self.leader_identifier = Some(self.actor_identifier);
+            self.connected_restaurants.insert(
+                self.actor_identifier,
+                RestaurantOrdersInfo::default(),
+            );
         }
     }
 }
