@@ -13,16 +13,24 @@ use common::{
 };
 use std::collections::HashMap;
 
+#[derive(Default)]
+pub struct LeaderInfo {
+    pub restaurants_orders_info: HashMap<ActorIdentifier, RestaurantOrdersInfo>,
+    pub connected_riders: HashMap<ActorIdentifier, RiderState>,
+    pub restaurants_position: HashMap<ActorIdentifier, Position>
+}
+
 pub(crate) struct Restaurant {
     actor_identifier: ActorIdentifier,
     order_info: RestaurantOrdersInfo,
     // Info about connected restaurants, just for leader restaurant
-    connected_restaurants: HashMap<ActorIdentifier, RestaurantOrdersInfo>, 
-    connected_riders: HashMap<ActorIdentifier, RiderState>, 
     position: Position,
     first_restaurant_identifier: Option<ActorIdentifier>,
     connections: Addr<TcpConnections>,
     leader_identifier: Option<ActorIdentifier>,
+    // connected_riders: HashMap<ActorIdentifier, RiderState>,
+    leader_info: Option<LeaderInfo>,
+    backup_info: Option<(ActorIdentifier, RestaurantOrdersInfo)>,
 }
 
 impl Restaurant {
@@ -41,12 +49,12 @@ impl Restaurant {
             Self {
                 actor_identifier,
                 order_info: RestaurantOrdersInfo::default(),
-                connected_restaurants: HashMap::new(),
-                connected_riders: HashMap::new(),
                 position: actor_info.position,
                 first_restaurant_identifier,
                 connections: connections.start(),
                 leader_identifier: None,
+                leader_info: None,
+                backup_info: None,
             }
         });
 
@@ -65,8 +73,11 @@ impl Restaurant {
     }
 
     fn check_restaurant_already_connected(&mut self, restaurant_identifier: &ActorIdentifier){
-        let result = self.connected_restaurants.get(restaurant_identifier).cloned();
-        self.connected_restaurants.entry(*restaurant_identifier).or_insert(RestaurantOrdersInfo::default());
+        if !self.is_leader() { return; }
+        let leader_info = self.leader_info.as_mut().expect("Already check that I'm the leader");
+        let restaurants_info = &mut leader_info.restaurants_orders_info;
+        let result = restaurants_info.get(restaurant_identifier).cloned();
+        restaurants_info.entry(*restaurant_identifier).or_insert(RestaurantOrdersInfo::default());
         self.send_message(
             *restaurant_identifier,
             PedidosRustMessage::RestaurantConnected(RestaurantConnected {
@@ -77,7 +88,8 @@ impl Restaurant {
     }   
 
     fn customer_already_connected(&mut self, customer_identifier: &ActorIdentifier) -> Option<Order> {
-        for (_restaurant_identifier, orders_info) in self.connected_restaurants.iter() {
+        if !self.is_leader() { return None; }
+        for (_restaurant_identifier, orders_info) in self.leader_info.as_ref()?.restaurants_orders_info.iter() {
             if let Some(found_order) = orders_info.unconfirmed_orders.get(&customer_identifier.id)
             .or_else(|| orders_info.orders_in_preparation.get(&customer_identifier.id))
             .or_else(|| orders_info.orders_ready_for_pickup.get(&customer_identifier.id))
@@ -89,7 +101,7 @@ impl Restaurant {
     }
 
     fn check_customer_has_an_order(&mut self, customer_identifier: &ActorIdentifier){
-        
+        if !self.is_leader() { return; }
         if let Some(order) = self.customer_already_connected(customer_identifier) {
             println!("Customer {} has an order at restaurant {}", customer_identifier, customer_identifier);
             self.send_message(
@@ -104,7 +116,7 @@ impl Restaurant {
 
         let available = AvailableRestaurants {
             leader: self.actor_identifier,
-            restaurants: self.connected_restaurants.clone().into_keys().collect(),
+            restaurants: self.leader_info.as_ref().expect("Already check that I'm the leader").restaurants_position.clone().into_keys().collect(),
         };
         self.send_message(
             *customer_identifier,
@@ -113,12 +125,16 @@ impl Restaurant {
     }   
 
     fn check_rider_already_connected(&mut self, rider_identifier: &ActorIdentifier){
-        self.connected_riders.entry(*rider_identifier).or_insert(RiderState::Free(Position(0, 0)));
+        if !self.is_leader() { return; }
+        let leader_info = self.leader_info.as_mut().expect("Already check that I'm the leader");
+        let riders_info = &mut leader_info.connected_riders;
+        riders_info.entry(*rider_identifier).or_insert(RiderState::Free(Position(0, 0)));
+        let rider_state = riders_info.get(rider_identifier).cloned().expect("Rider state should be present");
         self.send_message(
             *rider_identifier,
             PedidosRustMessage::RiderConnected(RiderConnected {
                     leader: self.actor_identifier,
-                    rider_state: self.connected_riders.get(rider_identifier).cloned().expect("Rider state should be present"),
+                    rider_state,
                 }),
         );
     }   
@@ -206,7 +222,8 @@ impl Handler<RiderStatus> for Restaurant {
                 "Rider {} is now {:?} at position ({}, {})",
                 msg.rider, msg.state, msg.position.0, msg.position.1
             );
-            self.connected_riders.insert(msg.rider, msg.state);
+            let leader_info = self.leader_info.as_mut().expect("Already check that I'm the leader");
+            leader_info.connected_riders.insert(msg.rider, msg.state);
         } 
     }
 }
@@ -219,7 +236,7 @@ impl Handler<Disconnection> for Restaurant {
         }
         println!("Disconnected actor: {}", msg.disconnected_actor);
         if msg.disconnected_actor.actor_type == ActorType::Restaurant {
-            self.connected_restaurants.remove(&msg.disconnected_actor);
+            self.leader_info.as_mut().unwrap().restaurants_position.remove(&msg.disconnected_actor);
         }
     }
 }
@@ -268,10 +285,11 @@ impl Actor for Restaurant {
             );
         } else {
             println!("No first_restaurant id detected. Should be leader");
+            self.leader_info = Some(LeaderInfo::default());
             self.leader_identifier = Some(self.actor_identifier);
-            self.connected_restaurants.insert(
+            self.leader_info.as_mut().expect("Already checked").restaurants_position.insert(
                 self.actor_identifier,
-                RestaurantOrdersInfo::default(),
+                self.position,
             );
         }
     }
