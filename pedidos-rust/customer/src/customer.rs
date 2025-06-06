@@ -98,7 +98,7 @@ impl Handler<AvailableRestaurants> for Customer {
         }
 
         // elegir alguno (capaz despues puede ser un input)
-        let selected_restaurant = msg.restaurants[0].clone();
+        let selected_restaurant = msg.restaurants[0];
         let order = Order {
             restaurant_identifier: selected_restaurant,
             customer_identifier: self.identifier,
@@ -253,7 +253,7 @@ impl Handler<ReceivedMessage> for Customer {
                 ctx.address().do_send(refunded);
             }
 
-            _ => println!("Unexpected message"),
+            _ => println!("Unexpected message: {:?}", msg.message),
         }
     }
 }

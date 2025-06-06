@@ -1,3 +1,4 @@
+pub use crate::common_states::CancellationReason;
 use crate::{
     actor_identifier::ActorIdentifier,
     common_states::{OrderState, RestaurantOrdersInfo, RiderState},
@@ -18,7 +19,7 @@ pub struct NewCustomer {
 #[rtype(result = "()")]
 pub struct CustomerConnected {
     pub leader: ActorIdentifier,
-    pub order: Order
+    pub order: Order,
 }
 
 // If the customer connects and doesn't have an order
@@ -95,16 +96,6 @@ pub struct PaymentRefunded {}
 #[rtype(result = "()")]
 pub struct OrderInPreparation {
     pub order: Order,
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone)]
-pub enum CancellationReason {
-    PaymentDeclined,
-    NoCourierAvailable,
-    OutOfStock,
-    RestaurantUnavailable,
-    CourierUnavailable,
-    Other(String),
 }
 
 #[derive(Message, Serialize, Deserialize, Debug, Clone)]
