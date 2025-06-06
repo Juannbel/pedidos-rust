@@ -167,10 +167,10 @@ impl Handler<Disconnection> for TcpConnections {
 }
 
 async fn try_connect(
-    addr: SocketAddr,
+    to_addr: SocketAddr,
     my_identifier: ActorIdentifier,
 ) -> Result<TcpStream, std::io::Error> {
-    let stream = TcpStream::connect(addr).await;
+    let stream = TcpStream::connect(to_addr).await;
     match stream {
         Ok(mut stream) => {
             let buf = my_identifier.to_bytes();
@@ -188,12 +188,12 @@ impl Handler<SendMessageToActor> for TcpConnections {
 
     async fn handle(&mut self, msg: SendMessageToActor, _ctx: &mut Context<Self>) -> Self::Result {
         if !self.send_message(&msg) {
-            let addr = self
+            let dest_actor_addr = self
                 .config
-                .get_addr_for(&self.actor_identifier)
+                .get_addr_for(&msg.actor_identifier)
                 .expect("Id given by config is correct");
 
-            let stream_result = try_connect(addr, self.actor_identifier).await;
+            let stream_result = try_connect(dest_actor_addr, self.actor_identifier).await;
 
             if let Ok(stream) = stream_result {
                 self.handle_new_connection(_ctx.address().clone(), msg.actor_identifier, stream);

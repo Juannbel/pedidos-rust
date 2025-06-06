@@ -150,7 +150,7 @@ impl Restaurant {
                 .collect(),
         };
         println!(
-            "Le envio los restaurantes disponibles al customer: {:?}",
+            "Le envio los restaurantes disponibles al customer: {}",
             customer_identifier
         );
         self.send_message(
