@@ -4,3 +4,9 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+actix = "0.13.5"
+actix-rt = "2.10.0"
+actix_async_handler = "0.1.0"
+common = { path = "../common" }
+rand = "0.9.1"
+tokio = "1.45.1"

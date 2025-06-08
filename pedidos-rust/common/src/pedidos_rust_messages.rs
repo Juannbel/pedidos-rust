@@ -240,6 +240,7 @@ pub enum PedidosRustMessage {
     InitialBackup(InitialBackup),
     BackupUpdate(BackupUpdate),
     PickupOrder(PickupOrder),
+    OrderDelivered(OrderDelivered),
     Disconnection(Disconnection),
     Election(Election),
     Coordinator(Coordinator),
