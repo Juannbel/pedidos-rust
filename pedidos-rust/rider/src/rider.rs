@@ -1,4 +1,4 @@
-use actix::{Actor, Addr, AsyncContext, Context, Handler};
+use actix::{Actor, Addr, AsyncContext, Context, Handler, Message};
 use actix_async_handler::async_handler;
 use common::{
     actor_identifier::{ActorIdentifier, ActorType},
@@ -13,7 +13,9 @@ use common::{
 };
 use rand::Rng;
 use std::time::Duration;
+use actix::Running::Stop;
 use tokio::time::sleep;
+use common::pedidos_rust_messages::Coordinator;
 
 pub(crate) struct Rider {
     identifier: ActorIdentifier,
@@ -76,27 +78,27 @@ impl Rider {
         }));
     }
 
-    async fn move_to_position(&mut self, target: Position) {
-        println!("Moviendome desde {:?} hacia {:?}", self.position, target);
-
-        while self.position != target {
-            // Simulamos movimiento
-            if self.position.0 < target.0 {
-                self.position.0 += 1;
-            } else if self.position.0 > target.0 {
-                self.position.0 -= 1;
-            }
-
-            if self.position.1 < target.1 {
-                self.position.1 += 1;
-            } else if self.position.1 > target.1 {
-                self.position.1 -= 1;
-            }
-
-            self.update_status();
-            sleep(Duration::from_millis(500)).await;
-        }
-    }
+//    async fn move_to_position(&mut self, target: Position) {
+//        println!("Moviendome desde {:?} hacia {:?}", self.position, target);
+//
+//        while self.position != target {
+//            // Simulamos movimiento
+//            if self.position.0 < target.0 {
+//                self.position.0 += 1;
+//            } else if self.position.0 > target.0 {
+//                self.position.0 -= 1;
+//            }
+//
+//            if self.position.1 < target.1 {
+//                self.position.1 += 1;
+//            } else if self.position.1 > target.1 {
+//                self.position.1 -= 1;
+//            }
+//
+//            self.update_status();
+//            sleep(Duration::from_millis(500)).await;
+//        }
+//    }
 }
 
 impl Actor for Rider {
@@ -159,74 +161,179 @@ impl Handler<DeliveryOffer> for Rider {
     }
 }
 
+#[derive(Message)]
+#[rtype(result = "()")]
+struct GoToTarget {}
+
+#[derive(Message)]
+#[rtype(result = "()")]
+struct ArrivedToTarget {}
+
+impl Handler<GoToTarget> for Rider {
+    type Result = ();
+    fn handle(&mut self, _msg: GoToTarget, _ctx: &mut Context<Self>) -> Self::Result {
+        let target = match &self.current_state {
+            RiderState::GoingToPickUpOrder(order) => Some(order.restaurant_position),
+            RiderState::DeliveringOrderToDiner(order) => Some(order.customer_position),
+            _ => None,
+        };
+
+        if target.is_none() {
+            return;
+        }
+        let target = target.expect("Already checked");
+
+        if target == self.position {
+            _ctx.address().do_send(ArrivedToTarget {});
+            return;
+        }
+
+        if self.position.0 < target.0 {
+            self.position.0 += 1;
+        } else if self.position.0 > target.0 {
+            self.position.0 -= 1;
+        }
+
+        if self.position.1 < target.1 {
+            self.position.1 += 1;
+        } else if self.position.1 > target.1 {
+            self.position.1 -= 1;
+        }
+
+        println!("Moviendome desde {:?} hacia {:?}", self.position, target);
+
+        self.update_status();
+
+        _ctx.run_later(Duration::from_millis(500), |rider, ctx| {
+            ctx.address().do_send(GoToTarget{});
+        });
+    }
+}
+
+impl Handler<ArrivedToTarget> for Rider {
+    type Result = ();
+    fn handle(&mut self, msg: ArrivedToTarget, _ctx: &mut Context<Self>) -> Self::Result {
+        match self.current_state.clone() {
+            RiderState::GoingToPickUpOrder(order) => {
+                self.send_message(
+                    order.restaurant_identifier,
+                    PedidosRustMessage::PickupOrder(PickupOrder {
+                        order: order.clone()
+                    }),
+                );
+                self.current_state = RiderState::DeliveringOrderToDiner(order);
+                self.update_status();
+                println!("Ya retire el pedido, lo voy a entregar");
+                _ctx.address().do_send(GoToTarget {});
+            }
+            RiderState::DeliveringOrderToDiner(order) => {
+                self.send_message(
+                    order.customer_identifier,
+                    PedidosRustMessage::OrderDelivered(OrderDelivered {
+                        order: order.clone()
+                    }),
+                );
+                // TODO CLIENTE CAIDO: No voy a poder entregar el pedido. Espero un cierto tiempo sino:
+                // 1. Informar que debe de eliminarse el pedido (el cliente no volvio)
+                 // 2. el lider me avisa que el cliente se reconecto y le puedo entregar el pedido
+
+                // Notificamos que entregamos el pedido
+                self.send_message(
+                    order.restaurant_identifier,
+                    PedidosRustMessage::OrderDelivered(OrderDelivered {
+                        order: order.clone(),
+                    }),
+                );
+                self.current_state = RiderState::Free(self.position);
+                self.update_status();
+            }
+            _ => {
+                println!("En principio no deberia estar aca, llegue al target pero no tenia target")
+            }
+        }
+    }
+}
+
+
 impl Handler<DeliveryConfirmation> for Rider {
     type Result = ();
     // TODO ver lo de async, y separar la logica de cada paso (retirar y entregar).
     fn handle(&mut self, msg: DeliveryConfirmation, _ctx: &mut Context<Self>) -> Self::Result {
         println!("Llego una confirmacion de reparto");
+        // OJO aca qu eel delivery confirmation trae la orden nueva pero hay que ver si le toco a este o no
         if let RiderState::WaitingConfirmation(order) = &self.current_state {
-            if Some(self.identifier) == order.assigned_rider {
-                println!("Me confirmaron el reparto, yendo a buscarlo");
+            if order.customer_identifier != msg.order.customer_identifier {
+                // TODO, ver esto se puede comparar completo aunque alcanzaria con el customer creo
+                println!("No estaba esperando confirmacion de esta orden")
+            }
+
+            if Some(self.identifier) == msg.order.assigned_rider {
+                println!("Me confirmaron el reparto a mi, yendo a buscarlo");
 
                 self.current_state = RiderState::GoingToPickUpOrder(msg.order.clone());
-
-                // Simulamos ir al restaurante
-                self.move_to_position(msg.order.restaurant_position); //TODO: async
-
-                // Notificamos al restaurante que retiramos el pedido
-                self.send_message(
-                    msg.order.restaurant_identifier,
-                    PedidosRustMessage::PickupOrder(PickupOrder {
-                        order: msg.order.clone(),
-                    }),
-                );
-                // TODO RESTAURANTE CAIDO, espero un tiempo, en caso de reconexion tengo que ser contactado por este restaurante.
-                // 1. Si no no vuelve luego del tiempo paso a estar libre y le aviso al comensal que no se pudo retirar el pedido
-
-                self.current_state = RiderState::DeliveringOrderToDiner(msg.order.clone());
-                println!("Ya retire el pedido, voy a entregarlo");
-                self.update_status();
-
-                // Notificamos al cliente que retiramos el pedido
-                self.send_message(
-                    msg.order.customer_identifier,
-                    PedidosRustMessage::PickupOrder(PickupOrder {
-                        order: msg.order.clone(),
-                    }),
-                );
-                // TODO CLIENTE CAIDO: puedo llegar a darme cuenta que el cliente esta CAIDO, tengo que esperar un tiempo
-                // 1. si el lider no em comunico que el cliente se reconecto, aviso al restaurante que lo elimine y paso a estar libre
-                // 2. el lider me avisa que el cliente esta disponible y le puedo avisar del retiro y seguir con el delivery
-
-                // Simulamos ir al cliente
-                self.move_to_position(msg.order.customer_position); //TODO: async
-
-                self.send_message(
-                    msg.order.customer_identifier,
-                    PedidosRustMessage::OrderDelivered(OrderDelivered {
-                        order: msg.order.clone(),
-                    }),
-                );
-                // TODO CLIENTE CAIDO: No voy a poder entregar el pedido. Espero un cierto tiempo sino:
-                // 1. Informar que debe de eliminarse el pedido (el cliente no volvio)
-                // 2. el lider me avisa que el cliente se reconecto y le puedo entregar el pedido
-
-                // Notificamos que entregamos el pedido
-                self.send_message(
-                    msg.order.restaurant_identifier,
-                    PedidosRustMessage::OrderDelivered(OrderDelivered {
-                        order: msg.order.clone(),
-                    }),
-                );
-                // TODO RESTAURANT CAIDO
-                // 1. En este caso aviso al lider que se completo el pedido.
-
-                println!("Pedido entregado, ahora estoy libre");
-
+                _ctx.address().do_send(GoToTarget {});
+            } else {
+                println!("Se la asignaron a otro :(, vuelvo a estar libre");
                 self.current_state = RiderState::Free(self.position);
-                // Notifico al lider que estoy libre
-                self.update_status();
             }
+
+            // Simulamos ir al restaurante
+        //        self.move_to_position(msg.order.restaurant_position); //TODO: async
+//
+        //        // Notificamos al restaurante que retiramos el pedido
+        //        self.send_message(
+        //            msg.order.restaurant_identifier,
+        //            PedidosRustMessage::PickupOrder(PickupOrder {
+        //                order: msg.order.clone(),
+        //            }),
+        //        );
+        //        // TODO RESTAURANTE CAIDO, espero un tiempo, en caso de reconexion tengo que ser contactado por este restaurante.
+        //        // 1. Si no no vuelve luego del tiempo paso a estar libre y le aviso al comensal que no se pudo retirar el pedido
+//
+        //        self.current_state = RiderState::DeliveringOrderToDiner(msg.order.clone());
+        //        println!("Ya retire el pedido, voy a entregarlo");
+        //        self.update_status();
+//
+                // Notificamos al cliente que retiramos el pedido
+       //         self.send_message(
+       //             msg.order.customer_identifier,
+       //             PedidosRustMessage::PickupOrder(PickupOrder {
+       //                 order: msg.order.clone(),
+       //             }),
+       //         );
+       //         // TODO CLIENTE CAIDO: puedo llegar a darme cuenta que el cliente esta CAIDO, tengo que esperar un tiempo
+       //         // 1. si el lider no em comunico que el cliente se reconecto, aviso al restaurante que lo elimine y paso a estar libre
+       //         // 2. el lider me avisa que el cliente esta disponible y le puedo avisar del retiro y seguir con el delivery
+//
+       //         // Simulamos ir al cliente
+       //         self.move_to_position(msg.order.customer_position); //TODO: async
+
+       //       self.send_message(
+       //           msg.order.customer_identifier,
+       //           PedidosRustMessage::OrderDelivered(OrderDelivered {
+       //               order: msg.order.clone(),
+       //           }),
+       //       );
+       //       // TODO CLIENTE CAIDO: No voy a poder entregar el pedido. Espero un cierto tiempo sino:
+       //       // 1. Informar que debe de eliminarse el pedido (el cliente no volvio)
+       //       // 2. el lider me avisa que el cliente se reconecto y le puedo entregar el pedido
+
+       //       // Notificamos que entregamos el pedido
+       //       self.send_message(
+       //           msg.order.restaurant_identifier,
+       //           PedidosRustMessage::OrderDelivered(OrderDelivered {
+       //               order: msg.order.clone(),
+       //           }),
+       //       );
+       //       // TODO RESTAURANT CAIDO
+       //       // 1. En este caso aviso al lider que se completo el pedido.
+
+       //       println!("Pedido entregado, ahora estoy libre");
+
+       //       self.current_state = RiderState::Free(self.position);
+       //       // Notifico al lider que estoy libre
+       //       self.update_status();
+       //   }
         }
     }
 }
@@ -239,6 +346,16 @@ impl Handler<Disconnection> for Rider {
             println!("Justo era el lider");
             self.leader = None;
         }
+    }
+}
+
+impl Handler<Coordinator> for Rider {
+    type Result = ();
+    fn handle(&mut self, msg: Coordinator, _ctx: &mut Context<Self>) -> Self::Result {
+        println!("{} es el nuevo lider. Le aviso de una a donde estoy y que estoy haciendo", msg.new_leader);
+        self.leader = Some(msg.new_leader);
+        // le mando rapidamente mi estado
+        self.update_status();
     }
 }
 
@@ -257,6 +374,9 @@ impl Handler<ReceivedMessage> for Rider {
             }
             PedidosRustMessage::Disconnection(disconnection) => {
                 ctx.address().do_send(disconnection)
+            }
+            PedidosRustMessage::Coordinator(coordinator) => {
+                ctx.address().do_send(coordinator)
             }
             _ => println!("Unexpected message: {:?}", msg.message),
         }

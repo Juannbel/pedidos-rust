@@ -1,5 +1,4 @@
 mod rider;
-
 use rider::Rider;
 
 use common::config::Config;
