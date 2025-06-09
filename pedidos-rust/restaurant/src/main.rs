@@ -24,11 +24,12 @@ async fn main() {
 
     let config = Config::load_from(config_path).expect("");
 
-    println!("Hello, world. Starting restaurant");
     if let Err(e) = Restaurant::new(id, config).await {
         println!("Error: {}", e);
         return;
     }
+
+    println!("Hello, world. Starting restaurant {}", id);
 
     tokio::signal::ctrl_c()
         .await

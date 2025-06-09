@@ -26,11 +26,12 @@ async fn main() {
 
     let config = Config::load_from(config_path).expect("");
 
-    println!("Hello, world. Starting customer");
     if let Err(e) = Customer::new(id, config).await {
         println!("Error: {}", e);
         std::process::exit(1);
     }
+
+    println!("Hello, world. Starting customer {}", id);
 
     tokio::signal::ctrl_c()
         .await

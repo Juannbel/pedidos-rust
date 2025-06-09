@@ -25,11 +25,12 @@ async fn main() {
 
     let config = Config::load_from(config_path).expect("");
 
-    println!("Hello, world. Starting rider");
     if let Err(e) = Rider::new(id, config).await {
         println!("Error: {}", e);
         return;
     }
+
+    println!("Hello, world. Starting rider {}", id);
 
     tokio::signal::ctrl_c()
         .await

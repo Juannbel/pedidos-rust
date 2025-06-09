@@ -114,7 +114,7 @@ impl Handler<AvailableRestaurants> for Customer {
         self.send_message(selected_restaurant, PedidosRustMessage::Order(order));
         // enviar autorizacion de pago al gateway
 
-        ctx.run_later(Duration::from_secs(2), |customer, _| {
+        ctx.run_later(Duration::from_secs(5), |customer, _| {
             if let Some(order) = &customer.order {
                 if order.state == OrderState::PendingOrder {
                     println!("Ya esperé mucho y no me confimaron la orden, me voy");
@@ -153,7 +153,7 @@ impl Handler<OrderInPreparation> for Customer {
             order.state = OrderState::PreparingOrder;
         }
 
-        ctx.run_later(Duration::from_secs(2), |customer, _| {
+        ctx.run_later(Duration::from_secs(20), |customer, _| {
             if let Some(order) = &customer.order {
                 if order.state == OrderState::PreparingOrder {
                     println!("Ya esperé mucho y no me prepararon la orden, le aviso al restaurante que le pedi y al lider y espero mi refund");
@@ -178,7 +178,7 @@ impl Handler<OrderReady> for Customer {
             order.state = OrderState::ReadyOrder
         }
 
-        ctx.run_later(Duration::from_secs(2), |customer, _| {
+        ctx.run_later(Duration::from_secs(20), |customer, _| {
             if let Some(order) = &customer.order {
                 if order.state == OrderState::ReadyOrder {
                     println!("Parece que no encuentran repartidor pero no me cancelaron la orden, la cancelo yo y espero un refund");

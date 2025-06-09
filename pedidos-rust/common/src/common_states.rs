@@ -26,10 +26,10 @@ pub enum OrderState {
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub enum CancellationReason {
     PaymentDeclined,
-    NoCourierAvailable,
+    NoRiderAvailable,
     OutOfStock,
     RestaurantUnavailable,
-    CourierUnavailable,
+    RiderUnavailable,
     Other(String),
 }
 

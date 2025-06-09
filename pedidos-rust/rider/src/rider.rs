@@ -183,10 +183,6 @@ impl Handler<GoToTarget> for Rider {
         }
         let target = target.expect("Already checked");
 
-        if target == self.position {
-            _ctx.address().do_send(ArrivedToTarget {});
-            return;
-        }
 
         if self.position.0 < target.0 {
             self.position.0 += 1;
@@ -201,6 +197,13 @@ impl Handler<GoToTarget> for Rider {
         }
 
         println!("Moviendome desde {:?} hacia {:?}", self.position, target);
+
+        if target == self.position {
+            _ctx.address().do_send(ArrivedToTarget {});
+            self.update_status();
+            return;
+        }
+
 
         self.update_status();
 
