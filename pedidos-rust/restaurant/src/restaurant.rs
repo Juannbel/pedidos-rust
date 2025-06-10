@@ -2,11 +2,7 @@ use actix::{Actor, Addr, AsyncContext, Context, Handler};
 use actix_async_handler::async_handler;
 use common::config::ActorInfo;
 use common::messages::Broadcast;
-use common::pedidos_rust_messages::{
-    AcceptDelivery, BackupUpdate, Coordinator, DeliveryConfirmation, Election, InitialBackup,
-    OkElection, OrderDelivered, OrderReady, PaymentAuthorizationResponse, PaymentRefunded,
-    PaymentReleased, PickupOrder, ReleasePayment,
-};
+use common::pedidos_rust_messages::{AcceptDelivery, BackupUpdate, Coordinator, DeliveryConfirmation, Election, InitialBackup, OkElection, OrderDelivered, OrderReady, PaymentAuthorizationResponse, PaymentRefunded, PaymentReleased, PickupOrder, RefundPayment, ReleasePayment};
 use common::{
     actor_identifier::{ActorIdentifier, ActorType},
     common_states::{CancellationReason, OrderState, RestaurantOrdersInfo, RiderState},
@@ -46,10 +42,21 @@ pub(crate) struct Restaurant {
     // connected_riders: HashMap<ActorIdentifier, RiderState>,
     leader_info: Option<LeaderInfo>,
     backup_info: Option<(ActorIdentifier, RestaurantOrdersInfo)>,
+    gateway: ActorIdentifier,
 }
 
 impl Restaurant {
-    const TIME_TO_PREPARE_ORDER: Duration = Duration::from_secs(5);
+    // Tiempo que lleva preparar una orden
+    const TIME_TO_PREPARE_ORDER: Duration = Duration::from_secs(10);
+    // Los restaurantes disponibles para un customer son los que esten conectados y a menos de esta distancia de el
+    const MAX_DISTANCE_TO_OFFER_RESTAURANT : i32 = 15;
+    // Despues de este tiempo si no acepto ningun rider vuelvo a buscar
+    const TIME_TO_WAIT_FOR_RIDER: Duration = Duration::from_secs(5);
+    // La primera vez que se busque rider se le ofrece a los que esten libres a menos de esta distancia
+    const MAX_DISTANCE_TO_OFFER_RIDER : i32 = 15;
+    // Si no se encontro y se busca por segunda vez, se le ofrece a los que esten libres a menos de esta distancia
+    const MAX_DISTANCE_TO_OFFER_RIDER_ON_RETRY : i32 = 30;
+    const OUT_OF_STOCK_PROBABILITY : f64 = 0.1;
 
     pub async fn new(id: usize, config: Config) -> Result<Addr<Restaurant>, String> {
         let actor_identifier = ActorIdentifier::new(id, ActorType::Restaurant);
@@ -74,6 +81,7 @@ impl Restaurant {
                 leader_identifier: None,
                 leader_info: None,
                 backup_info: None,
+                gateway: ActorIdentifier::new(0, ActorType::Gateway)
             }
         });
 
@@ -172,7 +180,7 @@ impl Restaurant {
                 .restaurants_position
                 .clone()
                 .into_iter()
-                .filter(|restaurant| restaurant.1.distance_to(*customer_position) < 15)
+                .filter(|restaurant| restaurant.1.distance_to(*customer_position) < Self::MAX_DISTANCE_TO_OFFER_RESTAURANT)
                 .collect(),
         };
 
@@ -370,16 +378,21 @@ impl Handler<Order> for Restaurant {
             msg.customer_identifier, msg.customer_position
         );
 
-        let customer_id_clone = msg.clone().customer_identifier;
         let mut rng = rng();
-        let out_of_stock = rng.random_bool(0.1);
+        let out_of_stock = rng.random_bool(Self::OUT_OF_STOCK_PROBABILITY);
         if out_of_stock {
             println!("No stock for preparing that order");
             self.send_message(
-                customer_id_clone,
+                msg.customer_identifier,
                 PedidosRustMessage::OrderCancelled(OrderCancelled {
                     reason: CancellationReason::OutOfStock,
                 }),
+            );
+            self.send_message(
+                self.gateway,
+                PedidosRustMessage::RefundPayment(RefundPayment{
+                    customer: msg.customer_identifier,
+                })
             );
             return;
         }
@@ -431,6 +444,7 @@ impl Handler<OrderReady> for Restaurant {
             .orders_info
             .orders_in_preparation
             .remove(&msg.order.customer_identifier);
+
         if order.is_none() {
             println!("No tengo esa orden");
             return;
@@ -461,7 +475,7 @@ impl Handler<OrderReady> for Restaurant {
         if let Some(leader) = self.leader_identifier {
             self.send_message(leader, PedidosRustMessage::SearchRider(search));
             let customer = msg.order.customer_identifier.clone();
-            ctx.run_later(Duration::from_secs(5), move |restaurant, _ctx| {
+            ctx.run_later(Self::TIME_TO_WAIT_FOR_RIDER, move |restaurant, _ctx| {
                 if let Some(order) = restaurant.orders_info.orders_ready_for_pickup.get(&customer) {
                     if order.assigned_rider.is_none() {
                         let search = SearchRider {
@@ -499,6 +513,11 @@ impl Handler<SearchRider> for Restaurant {
             .expect("Already check that I'm the leader");
 
         let restaurant_position = msg.order.restaurant_position;
+        let max_distance_to_offer = if !msg.is_retry {
+            Self::MAX_DISTANCE_TO_OFFER_RIDER
+        } else {
+            Self::MAX_DISTANCE_TO_OFFER_RIDER_ON_RETRY
+        };
 
         for (rider, state_and_position) in leader_info.connected_riders.clone() {
             if state_and_position.0 == RiderState::Free {
@@ -506,7 +525,7 @@ impl Handler<SearchRider> for Restaurant {
                 let position = state_and_position.1;
                 // HORRIBLE pero sino tengo que ver cual es mayor y restarlo al menos, todas las posiciones pueden ser i32 el dia de mañana
                 let distance = position.distance_to(restaurant_position);
-                if distance < 15 {
+                if distance < max_distance_to_offer {
                     println!(
                         "Esta bastante cerca, a tan solo {}. Le mando un offer",
                         distance
@@ -606,14 +625,19 @@ impl Handler<CancelOrder> for Restaurant {
 
         println!("Order was canceled, reason: {:?}", msg.reason);
         let customer = msg.order.customer_identifier.clone();
+        // TODO ver que pasa si justo era para mi esta orden porque se va a hacer recursivo
+        // tal vez arriba se puede en lugar de ver si soy el lider, ver si la orden es mia o de otro
         self.send_message(
             msg.order.restaurant_identifier,
             PedidosRustMessage::CancelOrder(msg),
         );
+
         // Aca se tendria que mandar al gatway
         self.send_message(
-            customer,
-            PedidosRustMessage::PaymentRefunded(PaymentRefunded {}),
+            self.gateway,
+            PedidosRustMessage::RefundPayment(RefundPayment {
+                customer
+            }),
         );
     }
 }
@@ -651,7 +675,7 @@ impl Handler<OrderDelivered> for Restaurant {
 
         // Que me liberen el pago
         self.send_message(
-            ActorIdentifier::new(0, ActorType::Gateway),
+            self.gateway,
             PedidosRustMessage::ReleasePayment(ReleasePayment {
                 customer: msg.order.customer_identifier,
             }),

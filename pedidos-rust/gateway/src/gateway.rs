@@ -24,6 +24,7 @@ pub(crate) struct Gateway {
 }
 
 impl Gateway {
+    const AUTHORIZATION_RATE : f64 = 0.8;
     pub async fn new(id: usize, config: Config) -> Result<Addr<Gateway>, String> {
         let identifier = ActorIdentifier::new(id, ActorType::Gateway);
 
@@ -64,7 +65,7 @@ impl Handler<PaymentAuthorization> for Gateway {
             msg.monto, msg.customer, msg.restaurant
         );
         let mut rng = rng();
-        let authorized = rng.random_bool(0.5);
+        let authorized = rng.random_bool(Self::AUTHORIZATION_RATE);
         if authorized {
             let payment = Payment {
                 customer: msg.customer,
@@ -132,8 +133,8 @@ impl Handler<ReceivedMessage> for Gateway {
             PedidosRustMessage::PaymentAuthorization(payment_authorization) => {
                 ctx.address().do_send(payment_authorization)
             }
-            PedidosRustMessage::RefundPayment(refound_payment) => {
-                ctx.address().do_send(refound_payment)
+            PedidosRustMessage::RefundPayment(refund_payment) => {
+                ctx.address().do_send(refund_payment)
             }
             PedidosRustMessage::ReleasePayment(release_payment) => {
                 ctx.address().do_send(release_payment)
