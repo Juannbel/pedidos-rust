@@ -3,7 +3,7 @@ use common::actor_identifier::{ActorIdentifier, ActorType};
 use common::common_states::OrderState;
 use common::config::{Config, Position};
 use common::messages::{ReceivedMessage, SendMessageToActor};
-use common::pedidos_rust_messages::{AvailableRestaurants, CancelOrder, CancellationReason, Coordinator, CustomerConnected, Disconnection, NewCustomer, Order, OrderCancelled, OrderDelivered, OrderInPreparation, OrderReady, PaymentRefunded, PedidosRustMessage};
+use common::pedidos_rust_messages::{AvailableRestaurants, CancelOrder, CancellationReason, Coordinator, CustomerConnected, Disconnection, NewCustomer, Order, OrderCancelled, OrderDelivered, OrderInPreparation, OrderReady, PaymentAuthorization, PaymentAuthorizationResponse, PaymentRefunded, PedidosRustMessage};
 use common::tcp_connections::TcpConnections;
 use std::time::Duration;
 use rand::Rng;
@@ -116,17 +116,14 @@ impl Handler<AvailableRestaurants> for Customer {
 
         self.order = Some(order.clone());
 
-        self.send_message(selected_restaurant.0, PedidosRustMessage::Order(order));
-        // enviar autorizacion de pago al gateway
+        let authorization = PaymentAuthorization {
+            customer: self.identifier,
+            restaurant: selected_restaurant.0,
+            monto: amount,
+            datos_tarjeta: "".to_string(),
+        };
 
-        ctx.run_later(Duration::from_secs(5), |customer, _| {
-            if let Some(order) = &customer.order {
-                if order.state == OrderState::PendingOrder {
-                    println!("Ya esperé mucho y no me confimaron la orden, me voy");
-                    std::process::exit(0);
-                }
-            }
-        });
+        self.send_message(ActorIdentifier::new(0, ActorType::Gateway), PedidosRustMessage::PaymentAuthorization(authorization));
     }
 }
 
@@ -161,13 +158,12 @@ impl Handler<OrderInPreparation> for Customer {
         ctx.run_later(Duration::from_secs(20), |customer, _| {
             if let Some(order) = &customer.order {
                 if order.state == OrderState::PreparingOrder {
-                    println!("Ya esperé mucho y no me prepararon la orden, le aviso al restaurante que le pedi y al lider y espero mi refund");
+                    println!("Ya esperé mucho y no me prepararon la orden, le aviso al restaurante al lider y espero mi refund");
                     let cancel = CancelOrder {
                         order: order.clone(),
                         reason: CancellationReason::RestaurantUnavailable
                     };
 
-                    customer.send_message(order.restaurant_identifier, PedidosRustMessage::CancelOrder(cancel.clone()));
                     customer.send_to_leader(PedidosRustMessage::CancelOrder(cancel));
                 }
             }
@@ -186,13 +182,11 @@ impl Handler<OrderReady> for Customer {
         ctx.run_later(Duration::from_secs(20), |customer, _| {
             if let Some(order) = &customer.order {
                 if order.state == OrderState::ReadyOrder {
-                    println!("Parece que no encuentran repartidor pero no me cancelaron la orden, la cancelo yo y espero un refund");
+                    println!("Parece que no encuentran repartidor pero no me cancelaron la orden, le aviso al lider que cancele y espero un refund");
                     let cancel = CancelOrder {
                         order: order.clone(),
                         reason: CancellationReason::Other("Waited too long".to_string()),
                     };
-
-                    customer.send_message(order.restaurant_identifier, PedidosRustMessage::CancelOrder(cancel.clone()));
 
                     customer.send_to_leader(PedidosRustMessage::CancelOrder(cancel));
                 }
@@ -241,6 +235,35 @@ impl Handler<OrderDelivered> for Customer {
     }
 }
 
+impl Handler<PaymentAuthorizationResponse> for Customer {
+    type Result = ();
+    fn handle(&mut self, msg: PaymentAuthorizationResponse, ctx: &mut Context<Self>) -> Self::Result {
+        if !msg.authorized {
+            println!("No me dio la plata para pedir en ese restaurante :(, a fin de mes cobro y vuelvo a pedir");
+            std::process::exit(0);
+        } else {
+            println!("El gateway me dijo que esta bien el pago, ahora si le mando la orden al restaurante");
+            let order = self.order.clone().expect("Setted when sent the authorization");
+            self.send_message(
+                order.restaurant_identifier,
+                PedidosRustMessage::Order(order)
+            );
+            ctx.run_later(Duration::from_secs(10), |customer, _| {
+                let order = customer.order.clone().expect("Setted when sent the authorization");
+                if order.state == OrderState::PendingOrder {
+                    println!("Ya esperé mucho y no me confirmaron la orden, le aviso al restaurante al lider que quiero cancelar y espero mi refund");
+                    let cancel = CancelOrder {
+                        order: order.clone(),
+                        reason: CancellationReason::RestaurantUnavailable
+                    };
+
+                    customer.send_to_leader(PedidosRustMessage::CancelOrder(cancel));
+                }
+            });
+        }
+    }
+}
+
 impl Handler<ReceivedMessage> for Customer {
     type Result = ();
     fn handle(&mut self, msg: ReceivedMessage, ctx: &mut Context<Self>) -> Self::Result {
@@ -268,6 +291,9 @@ impl Handler<ReceivedMessage> for Customer {
             }
             PedidosRustMessage::Coordinator(coordinator) => {
                 ctx.address().do_send(coordinator);
+            }
+            PedidosRustMessage::PaymentAuthorizationResponse(authorization_response) => {
+                ctx.address().do_send(authorization_response);
             }
             PedidosRustMessage::PaymentRefunded(refunded) => {
                 ctx.address().do_send(refunded);

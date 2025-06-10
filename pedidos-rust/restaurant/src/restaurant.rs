@@ -1,14 +1,14 @@
 use std::any::Any;
 use actix::{Actor, Addr, AsyncContext, Context, Handler};
 use actix_async_handler::async_handler;
-use common::pedidos_rust_messages::{AcceptDelivery, Coordinator, DeliveryConfirmation, Election, InitialBackup, OkElection, OrderDelivered, OrderReady, PaymentRefunded, PickupOrder};
+use common::pedidos_rust_messages::{AcceptDelivery, Coordinator, DeliveryConfirmation, Election, InitialBackup, OkElection, OrderDelivered, OrderReady, PaymentAuthorizationResponse, PaymentRefunded, PaymentReleased, PickupOrder, ReleasePayment};
 use common::{actor_identifier::{ActorIdentifier, ActorType}, common_states::{CancellationReason, OrderState, RestaurantOrdersInfo, RiderState}, config::{Config, Position}, messages, messages::{ReceivedMessage, SendMessageToActor, SendMessageToGreaterRestaurants}, pedidos_rust_messages::{
     AvailableRestaurants, CancelOrder, CustomerConnected, Disconnection, NewCustomer,
     NewRestaurant, NewRider, Order, OrderCancelled, OrderInPreparation, PedidosRustMessage,
     RestaurantConnected, RiderConnected, RiderStatus, SearchRider, DeliveryOffer
 }, tcp_connections::TcpConnections};
-use rand::Rng;
-use std::collections::HashMap;
+use rand::{rng, Rng};
+use std::collections::{HashMap, HashSet};
 use tokio::time::{Duration, sleep};
 use common::config::ActorInfo;
 use common::messages::Broadcast;
@@ -188,6 +188,17 @@ impl Restaurant {
         );
     }
 
+    fn broadcast_coordinator (&mut self) {
+        let coordinator_msg = PedidosRustMessage::Coordinator(Coordinator{
+            new_leader : self.actor_identifier,
+        });
+
+        let broadcast_msg = Broadcast {
+            message: coordinator_msg,
+        };
+
+        self.connections.do_send(broadcast_msg);
+    }
     fn send_election_to_bigger_id_restaurants(&mut self, ctx: &mut Context<Self>) {
         if self.leader_identifier.is_none() {
             // Ya hice esto antes cuando lo pase a none
@@ -206,20 +217,11 @@ impl Restaurant {
 
         ctx.run_later(Duration::from_secs(2), |restaurant, _ctx| {
             if !restaurant.received_ok_from_election {
-
+                println!("Soy el nuevo lider, le voy a avisar a todos para que sepan");
                 restaurant.leader_info = Some(LeaderInfo::default());
                 restaurant.leader_identifier = Some(restaurant.actor_identifier);
                 restaurant.received_ok_from_election = false;
-
-                let coordinator_msg = PedidosRustMessage::Coordinator(Coordinator{
-                    new_leader : restaurant.actor_identifier,
-                });
-
-                let broadcast_msg = Broadcast {
-                    message: coordinator_msg,
-                };
-
-                restaurant.connections.do_send(broadcast_msg);
+                restaurant.broadcast_coordinator();
             }
         });
     }
@@ -314,10 +316,6 @@ impl Handler<RestaurantConnected> for Restaurant {
     }
 }
 
-fn ten_percent_true() -> bool {
-    let mut rng = rand::rng();
-    rng.random_ratio(1, 10) // 1/10 = 10% true
-}
 impl Handler<Order> for Restaurant {
     type Result = ();
     fn handle(&mut self, msg: Order, ctx: &mut Context<Self>) -> Self::Result {
@@ -325,8 +323,11 @@ impl Handler<Order> for Restaurant {
             "Arrive order from customer: {:?}, position: {:?}, rider: {:?}",
             msg.customer_identifier, msg.customer_position, msg.assigned_rider
         );
+
         let customer_id_clone = msg.clone().customer_identifier;
-        if ten_percent_true() {
+        let mut rng = rng();
+        let out_of_stock = rng.random_bool(0.1);
+        if out_of_stock {
             println!("No stock for preparing that order");
             self.send_message(
                 customer_id_clone,
@@ -337,8 +338,7 @@ impl Handler<Order> for Restaurant {
             return;
         }
 
-        // me la guardo como sin confirmar aun
-        self.orders_info.unconfirmed_orders.insert(customer_id_clone, msg.clone());
+
         // Ver aca de no hacer nada hasta que llegue el pago
         ctx.address().do_send(OrderInPreparation {
             order: msg
@@ -356,13 +356,7 @@ impl Handler<OrderInPreparation> for Restaurant {
             msg.order.customer_identifier
         );
 
-        let order = self.orders_info.unconfirmed_orders.remove(&msg.order.customer_identifier);
-        if order.is_none() {
-            println!("No tengo esa orden");
-        }
-        let mut order = order.expect("Checked for none");
-
-        //let mut order = msg.clone();
+        let mut order = msg.order.clone();
         order.state = OrderState::PreparingOrder;
         let response_message = OrderInPreparation {
             order: order.clone(),
@@ -602,6 +596,13 @@ impl Handler<OrderDelivered> for Restaurant {
         } else {
             // le mando al lider para que actualice el backup que tiene de mi
         }
+
+        // Que me liberen el pago
+        self.send_message(ActorIdentifier::new(0, ActorType::Gateway), PedidosRustMessage::ReleasePayment(
+            ReleasePayment {
+                customer: msg.order.customer_identifier
+            }
+        ))
     }
 }
 
@@ -677,23 +678,26 @@ impl Handler<InitialBackup> for Restaurant {
     }
 }
 
+impl Handler<PaymentReleased> for Restaurant {
+    type Result = ();
+
+    fn handle(&mut self, msg: PaymentReleased, _ctx: &mut Self::Context) -> Self::Result {
+        println!("Recibi {} pesos por la orden de {}", msg.amount, msg.customer);
+    }
+}
+
+
 impl Handler<ReceivedMessage> for Restaurant {
     type Result = ();
     fn handle(&mut self, msg: ReceivedMessage, ctx: &mut Context<Self>) -> Self::Result {
         match msg.message {
             PedidosRustMessage::NewCustomer(new_customer) => ctx.address().do_send(new_customer),
             PedidosRustMessage::NewRider(new_rider) => ctx.address().do_send(new_rider),
-            PedidosRustMessage::NewRestaurant(new_restaurant) => {
-                ctx.address().do_send(new_restaurant)
-            }
-            PedidosRustMessage::RestaurantConnected(restaurant_connected) => {
-                ctx.address().do_send(restaurant_connected)
-            }
+            PedidosRustMessage::NewRestaurant(new_restaurant) => ctx.address().do_send(new_restaurant),
+            PedidosRustMessage::RestaurantConnected(restaurant_connected) => ctx.address().do_send(restaurant_connected),
             PedidosRustMessage::RiderStatus(rider_status) => ctx.address().do_send(rider_status),
-            PedidosRustMessage::Disconnection(disconnection) => {
-                ctx.address().do_send(disconnection)
-            }
-            //PedidosRustMessage::PaymentAuthorizationResponse(payment_response) =>ctx.address().do_send(payment_response),
+            PedidosRustMessage::Disconnection(disconnection) => ctx.address().do_send(disconnection),
+            PedidosRustMessage::PaymentReleased(payment_released) => ctx.address().do_send(payment_released),
             PedidosRustMessage::Order(order) => ctx.address().do_send(order),
             PedidosRustMessage::SearchRider(search_rider) =>ctx.address().do_send(search_rider),
             PedidosRustMessage::AcceptDelivery(accept_delivery) =>ctx.address().do_send(accept_delivery),
@@ -734,6 +738,7 @@ impl Actor for Restaurant {
                 .expect("Already checked")
                 .restaurants_position
                 .insert(self.actor_identifier, self.position);
+            self.broadcast_coordinator();
         }
     }
 }

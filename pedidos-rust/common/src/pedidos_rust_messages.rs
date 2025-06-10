@@ -160,7 +160,14 @@ pub struct CancelOrder {
 #[derive(Message, Serialize, Deserialize, Debug, Clone)]
 #[rtype(result = "()")]
 pub struct ReleasePayment {
-    customer: ActorIdentifier,
+    pub customer: ActorIdentifier,
+}
+
+#[derive(Message, Serialize, Deserialize, Debug, Clone)]
+#[rtype(result = "()")]
+pub struct PaymentReleased {
+    pub amount: usize,
+    pub customer: ActorIdentifier,
 }
 
 #[derive(Message, Serialize, Deserialize, Debug, Clone)]
@@ -227,6 +234,7 @@ pub enum PedidosRustMessage {
     PaymentAuthorization(PaymentAuthorization),
     PaymentAuthorizationResponse(PaymentAuthorizationResponse),
     ReleasePayment(ReleasePayment),
+    PaymentReleased(PaymentReleased),
     Order(Order),
     SearchRider(SearchRider),
     DeliveryOffer(DeliveryOffer),

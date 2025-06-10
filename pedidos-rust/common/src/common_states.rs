@@ -17,10 +17,10 @@ pub enum RiderState {
 impl Display for RiderState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let state = match self {
-            RiderState::Free(_) => "Restaurant",
-            RiderState::WaitingConfirmation(_) => "Customer",
-            RiderState::GoingToPickUpOrder(_) => "Rider",
-            RiderState::DeliveringOrderToDiner(_) => "Gateway",
+            RiderState::Free(_) => "free",
+            RiderState::WaitingConfirmation(_) => "waiting confirmation",
+            RiderState::GoingToPickUpOrder(_) => "going to pick up order",
+            RiderState::DeliveringOrderToDiner(_) => "delivering order",
         };
 
         write!(f, "{}", state)

@@ -7,18 +7,12 @@ use common::config::Config;
 #[actix_rt::main]
 async fn main() {
     let args: Vec<String> = std::env::args().collect();
-    if args.len() < 3 {
-        eprintln!("Uso: cargo run -- <id> <config_path>");
+    if args.len() < 2 {
+        eprintln!("Uso: cargo run -- <config_path>");
         std::process::exit(1);
     }
 
-    let id = args[1].parse::<usize>().unwrap_or_else(|_| {
-        eprintln!("El ID debe ser un número");
-        eprintln!("Uso: cargo run -- <id> <config_path>");
-        std::process::exit(1);
-    });
-
-    let config_path = args[2].clone();
+    let config_path = args[1].clone();
     if !std::path::Path::new(&config_path).exists() {
         eprintln!("El archivo de configuración no existe: {}", config_path);
         std::process::exit(1);
@@ -26,12 +20,12 @@ async fn main() {
 
     let config = Config::load_from(config_path).expect("");
 
-    if let Err(e) = Gateway::new(id, config).await {
+    if let Err(e) = Gateway::new(0, config).await {
         println!("Error: {}", e);
         std::process::exit(1);
     }
 
-    println!("Hello, world. Starting customer {}", id);
+    println!("Hello, world. Starting gateway");
 
     tokio::signal::ctrl_c()
         .await
