@@ -30,6 +30,18 @@ pub struct SendMessageToActor {
 
 #[derive(Message, Serialize, Deserialize, Debug)]
 #[rtype(result = "()")]
+pub struct SendMessageToGreaterRestaurants {
+    pub message: PedidosRustMessage,
+}
+
+#[derive(Message, Serialize, Deserialize, Debug)]
+#[rtype(result = "()")]
+pub struct Broadcast {
+    pub message: PedidosRustMessage,
+}
+
+#[derive(Message, Serialize, Deserialize, Debug)]
+#[rtype(result = "()")]
 pub struct ReceivedMessage {
     pub message: PedidosRustMessage,
 }

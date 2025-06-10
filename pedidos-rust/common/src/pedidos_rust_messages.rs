@@ -27,7 +27,7 @@ pub struct CustomerConnected {
 #[rtype(result = "()")]
 pub struct AvailableRestaurants {
     pub leader: ActorIdentifier,
-    pub restaurants: Vec<ActorIdentifier>,
+    pub restaurants: Vec<(ActorIdentifier, Position)>,
 }
 
 #[derive(Message, Serialize, Deserialize, Debug, Clone)]
@@ -101,7 +101,9 @@ pub struct OrderInPreparation {
 #[derive(Message, Serialize, Deserialize, Debug, Clone)]
 #[rtype(result = "()")]
 // mensaje que envía el restaurante al comensal cuando su pedido esta listo
-pub struct OrderReady {}
+pub struct OrderReady {
+    pub order: Order,
+}
 
 #[derive(Message, Serialize, Deserialize, Debug, Clone)]
 #[rtype(result = "()")]
@@ -126,8 +128,8 @@ pub struct DeliveryOffer {
 #[derive(Message, Serialize, Deserialize, Debug, Clone)]
 #[rtype(result = "()")]
 pub struct AcceptDelivery {
-    pub pubrider: ActorIdentifier,
-    pub puborder: Order,
+    pub rider: ActorIdentifier,
+    pub order: Order,
 }
 
 #[derive(Message, Serialize, Deserialize, Debug, Clone)]
@@ -181,6 +183,7 @@ pub struct NewRider {
 pub struct RiderConnected {
     pub leader: ActorIdentifier,
     pub rider_state: RiderState,
+    pub position: Position,
 }
 
 #[derive(Message, Serialize, Deserialize, Debug, Clone)]
@@ -211,7 +214,7 @@ pub struct Coordinator {
 
 #[derive(Message, Serialize, Deserialize, Debug, Clone)]
 #[rtype(result = "()")]
-pub struct OkCoordinator {}
+pub struct OkElection {}
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(tag = "type", content = "data")]
@@ -243,7 +246,7 @@ pub enum PedidosRustMessage {
     OrderDelivered(OrderDelivered),
     Disconnection(Disconnection),
     Election(Election),
+    OkElection(OkElection),
     Coordinator(Coordinator),
-    OkCoordinator(OkCoordinator),
     CancelOrder(CancelOrder),
 }

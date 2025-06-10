@@ -6,7 +6,13 @@ use std::fs;
 use std::net::SocketAddr;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Position(pub usize, pub usize);
+pub struct Position(pub i32, pub i32);
+
+impl Position {
+    pub fn distance_to(self, other: Position) -> i32 {
+        (self.0 - other.0).abs() + (self.1 - other.1).abs()
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct ActorInfo {
@@ -52,14 +58,26 @@ impl Config {
 
         info.clone().into()
     }
+    
+    pub fn get_restaurants_ids(&self) -> Vec<usize> {
+        self.restaurants_info.keys().cloned().collect()
+    }
+
+    pub fn get_customers_ids(&self) -> Vec<usize> {
+        self.customers_info.keys().cloned().collect()
+    }
+
+    pub fn get_riders_ids(&self) -> Vec<usize> {
+        self.riders_info.keys().cloned().collect()
+    }
 }
 
 #[derive(Deserialize)]
 struct RawActor {
     id: usize,
     addr: String,
-    x: Option<usize>,
-    y: Option<usize>,
+    x: Option<i32>,
+    y: Option<i32>,
 }
 
 #[derive(Deserialize)]

@@ -1,8 +1,8 @@
 use std::collections::HashMap;
-
+use std::fmt::Display;
 use serde::{Deserialize, Serialize};
 
-use crate::actor_identifier::ActorIdentifier;
+use crate::actor_identifier::{ActorIdentifier, ActorType};
 use crate::{config::Position, pedidos_rust_messages::Order};
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -14,12 +14,26 @@ pub enum RiderState {
     DeliveringOrderToDiner(Order),
 }
 
+impl Display for RiderState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let state = match self {
+            RiderState::Free(_) => "Restaurant",
+            RiderState::WaitingConfirmation(_) => "Customer",
+            RiderState::GoingToPickUpOrder(_) => "Rider",
+            RiderState::DeliveringOrderToDiner(_) => "Gateway",
+        };
+
+        write!(f, "{}", state)
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub enum OrderState {
     PendingOrder,
     PreparingOrder,
     ReadyOrder,
     PickedUpOrder,
+    Canceled,
     Deleted,
 }
 

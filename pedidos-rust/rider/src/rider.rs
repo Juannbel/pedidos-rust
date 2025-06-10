@@ -140,7 +140,7 @@ impl Handler<DeliveryOffer> for Rider {
 
         if let RiderState::Free(_) = self.current_state {
             let mut rng = rand::rng();
-            let accept = rng.random_bool(0.7);
+            let accept = rng.random_bool(0.9);
 
             if accept {
                 println!("Quiero aceptar esta oferta, voy a esperar la confirmacion");
@@ -149,8 +149,8 @@ impl Handler<DeliveryOffer> for Rider {
                 self.send_message(
                     msg.order.restaurant_identifier,
                     PedidosRustMessage::AcceptDelivery(AcceptDelivery {
-                        pubrider: self.identifier,
-                        puborder: msg.order,
+                        rider: self.identifier,
+                        order: msg.order,
                     }),
                 );
 
@@ -247,8 +247,12 @@ impl Handler<ArrivedToTarget> for Rider {
                         order: order.clone(),
                     }),
                 );
+                println!("Pedido entregado al cliente");
+                
                 self.current_state = RiderState::Free(self.position);
                 self.update_status();
+                
+                println!("Ahora estoy libre para seguir laburando");
             }
             _ => {
                 println!("En principio no deberia estar aca, llegue al target pero no tenia target")
@@ -344,7 +348,6 @@ impl Handler<DeliveryConfirmation> for Rider {
 impl Handler<Disconnection> for Rider {
     type Result = ();
     fn handle(&mut self, msg: Disconnection, _ctx: &mut Context<Self>) -> Self::Result {
-        println!("{} se desconectó", msg.disconnected_actor);
         if self.leader == Some(msg.disconnected_actor) {
             println!("Justo era el lider");
             self.leader = None;

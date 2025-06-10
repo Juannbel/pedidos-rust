@@ -3,13 +3,10 @@ use common::actor_identifier::{ActorIdentifier, ActorType};
 use common::common_states::OrderState;
 use common::config::{Config, Position};
 use common::messages::{ReceivedMessage, SendMessageToActor};
-use common::pedidos_rust_messages::{
-    AvailableRestaurants, CancelOrder, CancellationReason, Coordinator, CustomerConnected,
-    Disconnection, NewCustomer, Order, OrderCancelled, OrderInPreparation, OrderReady,
-    PaymentRefunded, PedidosRustMessage,
-};
+use common::pedidos_rust_messages::{AvailableRestaurants, CancelOrder, CancellationReason, Coordinator, CustomerConnected, Disconnection, NewCustomer, Order, OrderCancelled, OrderDelivered, OrderInPreparation, OrderReady, PaymentRefunded, PedidosRustMessage};
 use common::tcp_connections::TcpConnections;
 use std::time::Duration;
+use rand::Rng;
 
 pub(crate) struct Customer {
     identifier: ActorIdentifier,
@@ -93,25 +90,33 @@ impl Handler<AvailableRestaurants> for Customer {
             msg.leader
         );
         self.leader = Some(msg.leader);
-        for restaurant_identifier in &msg.restaurants {
-            println!("- {}", restaurant_identifier);
+        if msg.restaurants.is_empty() {
+            println!("No hay restaurantes para pedir, se ve que estoy lejos de todo, la peor, ojala lleguen a mi ciudad");
+            std::process::exit(0);
         }
 
-        // elegir alguno (capaz despues puede ser un input)
-        let selected_restaurant = msg.restaurants[0];
+        for (restaurant_identifier, position) in &msg.restaurants {
+            println!("- {} que queda en {:?}", restaurant_identifier, position);
+        }
+
+        let mut rng = rand::rng();
+        let index = rng.random_range(0..msg.restaurants.len());
+        let selected_restaurant = &msg.restaurants[index];
+        let amount : usize = rng.random_range(5000..50000);
+        println!("Me convenció el {}. Pido por {} pesos crocantes", selected_restaurant.0, amount);
         let order = Order {
-            restaurant_identifier: selected_restaurant,
+            restaurant_identifier: selected_restaurant.0,
             customer_identifier: self.identifier,
             customer_position: self.position,
-            total_amount: 500,
-            restaurant_position: Position(0, 0),
+            total_amount: amount,
+            restaurant_position: selected_restaurant.1,
             assigned_rider: None,
             state: OrderState::PendingOrder,
         };
 
         self.order = Some(order.clone());
 
-        self.send_message(selected_restaurant, PedidosRustMessage::Order(order));
+        self.send_message(selected_restaurant.0, PedidosRustMessage::Order(order));
         // enviar autorizacion de pago al gateway
 
         ctx.run_later(Duration::from_secs(5), |customer, _| {
@@ -200,7 +205,11 @@ impl Handler<OrderCancelled> for Customer {
     type Result = ();
     fn handle(&mut self, msg: OrderCancelled, _ctx: &mut Context<Self>) -> Self::Result {
         println!("Se cancelo la orden porque: {:?}", msg.reason);
-        println!("Voy a esperar el refund");
+        // TODO VER PROBLEMA DE PAGO NO REQUIERE REFUND
+        println!("Voy a esperar el refund si no es por un problema de pago");
+        if let Some(order) = &mut self.order {
+            order.state = OrderState::Canceled;
+        }
     }
 }
 
@@ -220,6 +229,14 @@ impl Handler<PaymentRefunded> for Customer {
     type Result = ();
     fn handle(&mut self, _msg: PaymentRefunded, _ctx: &mut Context<Self>) -> Self::Result {
         println!("Recibí un refund del gateway, ahora si me voy tranquilo");
+        std::process::exit(0);
+    }
+}
+
+impl Handler<OrderDelivered> for Customer {
+    type Result = ();
+    fn handle(&mut self, _msg: OrderDelivered, _ctx: &mut Context<Self>) -> Self::Result {
+        println!("Recibí el pedido, yumi yumi, ahora si me voy tranquilo");
         std::process::exit(0);
     }
 }
@@ -245,6 +262,9 @@ impl Handler<ReceivedMessage> for Customer {
             }
             PedidosRustMessage::OrderCancelled(order_cancelled) => {
                 ctx.address().do_send(order_cancelled);
+            }
+            PedidosRustMessage::OrderDelivered(order_delivered) => {
+                ctx.address().do_send(order_delivered);
             }
             PedidosRustMessage::Coordinator(coordinator) => {
                 ctx.address().do_send(coordinator);
