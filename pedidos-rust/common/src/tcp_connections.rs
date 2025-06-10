@@ -1,4 +1,7 @@
-use super::messages::{Broadcast, Connection, Disconnection, ReceivedMessage, SendMessageToActor, SendMessageToGreaterRestaurants, TcpMessage};
+use super::messages::{
+    Broadcast, Connection, Disconnection, ReceivedMessage, SendMessageToActor,
+    SendMessageToGreaterRestaurants, TcpMessage,
+};
 use super::tcp_sender::TcpSender;
 use crate::actor_identifier::{ActorIdentifier, ActorType};
 use crate::config::Config;
@@ -216,39 +219,33 @@ impl Handler<Broadcast> for TcpConnections {
             if self.actor_identifier.id == id {
                 continue;
             }
-            ctx.address().do_send(
-                SendMessageToActor {
-                    actor_identifier: ActorIdentifier {
-                        id,
-                        actor_type: ActorType::Restaurant,
-                    },
-                    message: msg.message.clone()
-                }
-            )
+            ctx.address().do_send(SendMessageToActor {
+                actor_identifier: ActorIdentifier {
+                    id,
+                    actor_type: ActorType::Restaurant,
+                },
+                message: msg.message.clone(),
+            })
         }
 
         for id in self.config.get_customers_ids() {
-            ctx.address().do_send(
-                SendMessageToActor {
-                    actor_identifier: ActorIdentifier {
-                        id,
-                        actor_type: ActorType::Customer,
-                    },
-                    message: msg.message.clone()
-                }
-            )
+            ctx.address().do_send(SendMessageToActor {
+                actor_identifier: ActorIdentifier {
+                    id,
+                    actor_type: ActorType::Customer,
+                },
+                message: msg.message.clone(),
+            })
         }
 
         for id in self.config.get_riders_ids() {
-            ctx.address().do_send(
-                SendMessageToActor {
-                    actor_identifier: ActorIdentifier {
-                        id,
-                        actor_type: ActorType::Rider,
-                    },
-                    message: msg.message.clone()
-                }
-            )
+            ctx.address().do_send(SendMessageToActor {
+                actor_identifier: ActorIdentifier {
+                    id,
+                    actor_type: ActorType::Rider,
+                },
+                message: msg.message.clone(),
+            })
         }
     }
 }
@@ -256,18 +253,20 @@ impl Handler<Broadcast> for TcpConnections {
 impl Handler<SendMessageToGreaterRestaurants> for TcpConnections {
     type Result = ();
 
-    fn handle(&mut self, msg: SendMessageToGreaterRestaurants, ctx: &mut Context<Self>) -> Self::Result {
+    fn handle(
+        &mut self,
+        msg: SendMessageToGreaterRestaurants,
+        ctx: &mut Context<Self>,
+    ) -> Self::Result {
         for id in self.config.get_restaurants_ids() {
             if self.actor_identifier.id < id {
-                ctx.address().do_send(
-                    SendMessageToActor {
-                        actor_identifier: ActorIdentifier {
-                            id,
-                            actor_type: ActorType::Restaurant,
-                        },
-                        message: msg.message.clone()
-                    }
-                )
+                ctx.address().do_send(SendMessageToActor {
+                    actor_identifier: ActorIdentifier {
+                        id,
+                        actor_type: ActorType::Restaurant,
+                    },
+                    message: msg.message.clone(),
+                })
             }
         }
     }

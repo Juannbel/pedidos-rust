@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::fmt::Display;
+use std::str::FromStr;
 
 #[derive(Clone, PartialEq, Debug, Deserialize, Serialize, Copy, Hash, Eq)]
 pub enum ActorType {
@@ -46,6 +47,30 @@ impl Display for ActorIdentifier {
         };
 
         write!(f, "{} {}", type_str, self.id)
+    }
+}
+
+impl FromStr for ActorIdentifier {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let parts: Vec<&str> = s.split_whitespace().collect();
+        if parts.len() != 2 {
+            return Err("Invalid format, expected 'ActorType ID'".to_string());
+        }
+
+        let actor_type = match parts[0] {
+            "Restaurant" => ActorType::Restaurant,
+            "Customer" => ActorType::Customer,
+            "Rider" => ActorType::Rider,
+            "Gateway" => ActorType::Gateway,
+            _ => return Err(format!("Invalid actor type: {}", parts[0])),
+        };
+
+        let id = parts[1].parse::<usize>()
+            .map_err(|_| format!("Invalid ID: {}", parts[1]))?;
+
+        Ok(ActorIdentifier { id, actor_type })
     }
 }
 

@@ -58,7 +58,7 @@ impl Config {
 
         info.clone().into()
     }
-    
+
     pub fn get_restaurants_ids(&self) -> Vec<usize> {
         self.restaurants_info.keys().cloned().collect()
     }

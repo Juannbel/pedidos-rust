@@ -51,7 +51,7 @@ pub struct Disconnection {
     pub disconnected_actor: ActorIdentifier,
 }
 
-#[derive(Message, Serialize, Deserialize, Debug, Clone)]
+#[derive(Message, Serialize, Deserialize, Debug, Clone, Eq, PartialEq)]
 #[rtype(result = "()")]
 pub struct Order {
     pub restaurant_identifier: ActorIdentifier,

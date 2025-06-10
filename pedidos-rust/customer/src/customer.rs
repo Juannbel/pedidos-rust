@@ -3,10 +3,15 @@ use common::actor_identifier::{ActorIdentifier, ActorType};
 use common::common_states::OrderState;
 use common::config::{Config, Position};
 use common::messages::{ReceivedMessage, SendMessageToActor};
-use common::pedidos_rust_messages::{AvailableRestaurants, CancelOrder, CancellationReason, Coordinator, CustomerConnected, Disconnection, NewCustomer, Order, OrderCancelled, OrderDelivered, OrderInPreparation, OrderReady, PaymentAuthorization, PaymentAuthorizationResponse, PaymentRefunded, PedidosRustMessage};
+use common::pedidos_rust_messages::{
+    AvailableRestaurants, CancelOrder, CancellationReason, Coordinator, CustomerConnected,
+    Disconnection, NewCustomer, Order, OrderCancelled, OrderDelivered, OrderInPreparation,
+    OrderReady, PaymentAuthorization, PaymentAuthorizationResponse, PaymentRefunded,
+    PedidosRustMessage,
+};
 use common::tcp_connections::TcpConnections;
-use std::time::Duration;
 use rand::Rng;
+use std::time::Duration;
 
 pub(crate) struct Customer {
     identifier: ActorIdentifier,
@@ -91,7 +96,9 @@ impl Handler<AvailableRestaurants> for Customer {
         );
         self.leader = Some(msg.leader);
         if msg.restaurants.is_empty() {
-            println!("No hay restaurantes para pedir, se ve que estoy lejos de todo, la peor, ojala lleguen a mi ciudad");
+            println!(
+                "No hay restaurantes para pedir, se ve que estoy lejos de todo, la peor, ojala lleguen a mi ciudad"
+            );
             std::process::exit(0);
         }
 
@@ -102,8 +109,11 @@ impl Handler<AvailableRestaurants> for Customer {
         let mut rng = rand::rng();
         let index = rng.random_range(0..msg.restaurants.len());
         let selected_restaurant = &msg.restaurants[index];
-        let amount : usize = rng.random_range(5000..50000);
-        println!("Me convenció el {}. Pido por {} pesos crocantes", selected_restaurant.0, amount);
+        let amount: usize = rng.random_range(5000..50000);
+        println!(
+            "Me convenció el {}. Pido por {} pesos crocantes",
+            selected_restaurant.0, amount
+        );
         let order = Order {
             restaurant_identifier: selected_restaurant.0,
             customer_identifier: self.identifier,
@@ -123,7 +133,10 @@ impl Handler<AvailableRestaurants> for Customer {
             datos_tarjeta: "".to_string(),
         };
 
-        self.send_message(ActorIdentifier::new(0, ActorType::Gateway), PedidosRustMessage::PaymentAuthorization(authorization));
+        self.send_message(
+            ActorIdentifier::new(0, ActorType::Gateway),
+            PedidosRustMessage::PaymentAuthorization(authorization),
+        );
     }
 }
 
@@ -237,16 +250,27 @@ impl Handler<OrderDelivered> for Customer {
 
 impl Handler<PaymentAuthorizationResponse> for Customer {
     type Result = ();
-    fn handle(&mut self, msg: PaymentAuthorizationResponse, ctx: &mut Context<Self>) -> Self::Result {
+    fn handle(
+        &mut self,
+        msg: PaymentAuthorizationResponse,
+        ctx: &mut Context<Self>,
+    ) -> Self::Result {
         if !msg.authorized {
-            println!("No me dio la plata para pedir en ese restaurante :(, a fin de mes cobro y vuelvo a pedir");
+            println!(
+                "No me dio la plata para pedir en ese restaurante :(, a fin de mes cobro y vuelvo a pedir"
+            );
             std::process::exit(0);
         } else {
-            println!("El gateway me dijo que esta bien el pago, ahora si le mando la orden al restaurante");
-            let order = self.order.clone().expect("Setted when sent the authorization");
+            println!(
+                "El gateway me dijo que esta bien el pago, ahora si le mando la orden al restaurante"
+            );
+            let order = self
+                .order
+                .clone()
+                .expect("Setted when sent the authorization");
             self.send_message(
                 order.restaurant_identifier,
-                PedidosRustMessage::Order(order)
+                PedidosRustMessage::Order(order),
             );
             ctx.run_later(Duration::from_secs(10), |customer, _| {
                 let order = customer.order.clone().expect("Setted when sent the authorization");
