@@ -2,9 +2,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt::Display;
 
-use crate::actor_identifier::{ActorIdentifier, ActorType};
-use crate::{config::Position, pedidos_rust_messages::Order};
-use serde_with::{serde_as, DisplayFromStr};
+use crate::actor_identifier::ActorIdentifier;
+use crate::pedidos_rust_messages::Order;
+use serde_with::{DisplayFromStr, serde_as};
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub enum RiderState {

@@ -10,6 +10,7 @@ use common::pedidos_rust_messages::{
     PedidosRustMessage,
 };
 use common::tcp_connections::TcpConnections;
+use log::{debug, info, warn};
 use rand::Rng;
 use std::time::Duration;
 
@@ -89,29 +90,29 @@ impl Actor for Customer {
 
 impl Handler<AvailableRestaurants> for Customer {
     type Result = ();
-    fn handle(&mut self, msg: AvailableRestaurants, ctx: &mut Context<Self>) -> Self::Result {
-        println!(
-            "Ah mira vos, el lider es {}, podría pedir en cualquiera de estos restaurantes:",
-            msg.leader
-        );
+    fn handle(&mut self, msg: AvailableRestaurants, _ctx: &mut Context<Self>) -> Self::Result {
+        info!("Me avisan que el lider es {}", msg.leader);
+
         self.leader = Some(msg.leader);
         if msg.restaurants.is_empty() {
-            println!(
+            info!(
                 "No hay restaurantes para pedir, se ve que estoy lejos de todo, la peor, ojala lleguen a mi ciudad"
             );
             std::process::exit(0);
         }
 
+        info!("Podría pedir en cualquiera de estos restaurantes:",);
+
         for (restaurant_identifier, position) in &msg.restaurants {
-            println!("- {} que queda en {:?}", restaurant_identifier, position);
+            info!("- {} que queda en {:?}", restaurant_identifier, position);
         }
 
         let mut rng = rand::rng();
         let index = rng.random_range(0..msg.restaurants.len());
         let selected_restaurant = &msg.restaurants[index];
         let amount: usize = rng.random_range(5000..50000);
-        println!(
-            "Me convenció el {}. Pido por {} pesos crocantes",
+        debug!(
+            "Me convenció el {}. Pido por {} pesos",
             selected_restaurant.0, amount
         );
         let order = Order {
@@ -143,7 +144,10 @@ impl Handler<AvailableRestaurants> for Customer {
 impl Handler<CustomerConnected> for Customer {
     type Result = ();
     fn handle(&mut self, msg: CustomerConnected, _ctx: &mut Context<Self>) -> Self::Result {
-        println!("I already had a pending order: {:?}", msg.order);
+        debug!(
+            "El lider es {} y me avisa que ya tenía una orden puesta en {} por {} pesos",
+            msg.leader, msg.order.restaurant_identifier, msg.order.total_amount
+        );
         self.order = Some(msg.order);
         self.leader = Some(msg.leader);
     }
@@ -152,9 +156,8 @@ impl Handler<CustomerConnected> for Customer {
 impl Handler<Disconnection> for Customer {
     type Result = ();
     fn handle(&mut self, msg: Disconnection, _ctx: &mut Context<Self>) -> Self::Result {
-        println!("{} se desconectó", msg.disconnected_actor);
         if self.leader == Some(msg.disconnected_actor) {
-            println!("Justo era el lider, espero que me avisen cuando haya un nuevo coordinator");
+            debug!("Se desconectó el lider, espero que me avisen cuando haya uno nuevo");
             self.leader = None;
         }
     }
@@ -163,7 +166,7 @@ impl Handler<Disconnection> for Customer {
 impl Handler<OrderInPreparation> for Customer {
     type Result = ();
     fn handle(&mut self, _msg: OrderInPreparation, ctx: &mut Context<Self>) -> Self::Result {
-        println!("Me avisan que ya estan preparando mi orden");
+        info!("Me avisan que ya estan preparando mi orden");
         if let Some(order) = &mut self.order {
             order.state = OrderState::PreparingOrder;
         }
@@ -171,7 +174,7 @@ impl Handler<OrderInPreparation> for Customer {
         ctx.run_later(Duration::from_secs(20), |customer, _| {
             if let Some(order) = &customer.order {
                 if order.state == OrderState::PreparingOrder {
-                    println!("Ya esperé mucho y no me prepararon la orden, le aviso al restaurante al lider y espero mi refund");
+                    info!("Ya esperé mucho y no me prepararon la orden, le aviso al restaurante al lider que quiero cancelar y espero mi refund");
                     let cancel = CancelOrder {
                         order: order.clone(),
                         reason: CancellationReason::RestaurantUnavailable
@@ -187,7 +190,7 @@ impl Handler<OrderInPreparation> for Customer {
 impl Handler<OrderReady> for Customer {
     type Result = ();
     fn handle(&mut self, _msg: OrderReady, ctx: &mut Context<Self>) -> Self::Result {
-        println!("Me avisan que esta la orden ready");
+        info!("Me avisan que ya esta la orden lista");
         if let Some(order) = &mut self.order {
             order.state = OrderState::ReadyOrder
         }
@@ -195,7 +198,7 @@ impl Handler<OrderReady> for Customer {
         ctx.run_later(Duration::from_secs(20), |customer, _| {
             if let Some(order) = &customer.order {
                 if order.state == OrderState::ReadyOrder {
-                    println!("Parece que no encuentran repartidor pero no me cancelaron la orden, le aviso al lider que cancele y espero un refund");
+                    info!("Esperé mucho tiempo y todavía no retira nadie mi pedido, le aviso al lider que cancelo y espero un refund");
                     let cancel = CancelOrder {
                         order: order.clone(),
                         reason: CancellationReason::Other("Waited too long".to_string()),
@@ -211,9 +214,10 @@ impl Handler<OrderReady> for Customer {
 impl Handler<OrderCancelled> for Customer {
     type Result = ();
     fn handle(&mut self, msg: OrderCancelled, _ctx: &mut Context<Self>) -> Self::Result {
-        println!("Se cancelo la orden porque: {:?}", msg.reason);
-        // TODO VER PROBLEMA DE PAGO NO REQUIERE REFUND
-        println!("Voy a esperar el refund si no es por un problema de pago");
+        info!(
+            "Se cancelo la orden porque {:?}. Espero que me hagan el refund",
+            msg.reason
+        );
         if let Some(order) = &mut self.order {
             order.state = OrderState::Canceled;
         }
@@ -223,7 +227,7 @@ impl Handler<OrderCancelled> for Customer {
 impl Handler<Coordinator> for Customer {
     type Result = ();
     fn handle(&mut self, msg: Coordinator, _ctx: &mut Context<Self>) -> Self::Result {
-        println!("{} es el nuevo lider", msg.new_leader);
+        info!("{} es el nuevo lider", msg.new_leader);
         self.leader = Some(msg.new_leader);
         for message in self.pending_messages_to_leader.clone() {
             self.send_message(msg.new_leader, message);
@@ -235,7 +239,7 @@ impl Handler<Coordinator> for Customer {
 impl Handler<PaymentRefunded> for Customer {
     type Result = ();
     fn handle(&mut self, _msg: PaymentRefunded, _ctx: &mut Context<Self>) -> Self::Result {
-        println!("Recibí un refund del gateway, ahora si me voy tranquilo");
+        info!("Recibí un refund del gateway, ahora si me voy tranquilo");
         std::process::exit(0);
     }
 }
@@ -243,7 +247,7 @@ impl Handler<PaymentRefunded> for Customer {
 impl Handler<OrderDelivered> for Customer {
     type Result = ();
     fn handle(&mut self, _msg: OrderDelivered, _ctx: &mut Context<Self>) -> Self::Result {
-        println!("Recibí el pedido, yumi yumi, ahora si me voy tranquilo");
+        info!("Recibí el pedido, que rico, aguante PedidosRust");
         std::process::exit(0);
     }
 }
@@ -256,12 +260,12 @@ impl Handler<PaymentAuthorizationResponse> for Customer {
         ctx: &mut Context<Self>,
     ) -> Self::Result {
         if !msg.authorized {
-            println!(
+            info!(
                 "No me dio la plata para pedir en ese restaurante :(, a fin de mes cobro y vuelvo a pedir"
             );
             std::process::exit(0);
         } else {
-            println!(
+            info!(
                 "El gateway me dijo que esta bien el pago, ahora si le mando la orden al restaurante"
             );
             let order = self
@@ -275,7 +279,7 @@ impl Handler<PaymentAuthorizationResponse> for Customer {
             ctx.run_later(Duration::from_secs(10), |customer, _| {
                 let order = customer.order.clone().expect("Setted when sent the authorization");
                 if order.state == OrderState::PendingOrder {
-                    println!("Ya esperé mucho y no me confirmaron la orden, le aviso al restaurante al lider que quiero cancelar y espero mi refund");
+                    info!("Ya esperé mucho y no me confirmaron la orden, le aviso al restaurante al lider que quiero cancelar y espero mi refund");
                     let cancel = CancelOrder {
                         order: order.clone(),
                         reason: CancellationReason::RestaurantUnavailable
@@ -323,7 +327,7 @@ impl Handler<ReceivedMessage> for Customer {
                 ctx.address().do_send(refunded);
             }
 
-            _ => println!("Unexpected message: {:?}", msg.message),
+            _ => warn!("Unexpected message: {:?}", msg.message),
         }
     }
 }

@@ -1,32 +1,31 @@
 use actix::{Actor, Addr, AsyncContext, Context, Handler};
 use actix_async_handler::async_handler;
-use common::config::ActorInfo;
-use common::messages::Broadcast;
-use common::pedidos_rust_messages::{AcceptDelivery, BackupUpdate, Coordinator, DeliveryConfirmation, Election, InitialBackup, OkElection, OrderDelivered, OrderReady, PaymentAuthorizationResponse, PaymentRefunded, PaymentReleased, PickupOrder, RefundPayment, ReleasePayment};
 use common::{
     actor_identifier::{ActorIdentifier, ActorType},
     common_states::{CancellationReason, OrderState, RestaurantOrdersInfo, RiderState},
     config::{Config, Position},
-    messages,
-    messages::{ReceivedMessage, SendMessageToActor, SendMessageToGreaterRestaurants},
+    messages::{Broadcast, ReceivedMessage, SendMessageToActor, SendMessageToGreaterRestaurants},
     pedidos_rust_messages::{
-        AvailableRestaurants, CancelOrder, CustomerConnected, DeliveryOffer, Disconnection,
-        NewCustomer, NewRestaurant, NewRider, Order, OrderCancelled, OrderInPreparation,
-        PedidosRustMessage, RestaurantConnected, RiderConnected, RiderStatus, SearchRider,
+        AcceptDelivery, AvailableRestaurants, BackupUpdate, CancelOrder, Coordinator,
+        CustomerConnected, DeliveryConfirmation, DeliveryOffer, Disconnection, Election,
+        InitialBackup, NewCustomer, NewRestaurant, NewRider, OkElection, Order, OrderCancelled,
+        OrderDelivered, OrderInPreparation, OrderReady, PaymentReleased, PedidosRustMessage,
+        PickupOrder, RefundPayment, ReleasePayment, RestaurantConnected, RiderConnected,
+        RiderStatus, SearchRider,
     },
     tcp_connections::TcpConnections,
 };
+use log::{debug, info, warn};
 use rand::{Rng, rng};
-use std::any::Any;
-use std::collections::{HashMap, HashSet};
-use tokio::time::{Duration, sleep};
+use std::collections::HashMap;
+use tokio::time::Duration;
 
 #[derive(Default)]
 pub struct LeaderInfo {
     pub restaurants_orders_info: HashMap<ActorIdentifier, RestaurantOrdersInfo>,
     pub connected_riders: HashMap<ActorIdentifier, (RiderState, Position)>,
     pub restaurants_position: HashMap<ActorIdentifier, Position>,
-    pub backup_restaurant : Option<ActorIdentifier>
+    pub backup_restaurant: Option<ActorIdentifier>,
 }
 
 pub(crate) struct Restaurant {
@@ -39,6 +38,7 @@ pub(crate) struct Restaurant {
     first_restaurant_identifier: Option<ActorIdentifier>,
     connections: Addr<TcpConnections>,
     leader_identifier: Option<ActorIdentifier>,
+    pending_msg_to_leader: Vec<PedidosRustMessage>,
     // connected_riders: HashMap<ActorIdentifier, RiderState>,
     leader_info: Option<LeaderInfo>,
     backup_info: Option<(ActorIdentifier, RestaurantOrdersInfo)>,
@@ -49,14 +49,14 @@ impl Restaurant {
     // Tiempo que lleva preparar una orden
     const TIME_TO_PREPARE_ORDER: Duration = Duration::from_secs(10);
     // Los restaurantes disponibles para un customer son los que esten conectados y a menos de esta distancia de el
-    const MAX_DISTANCE_TO_OFFER_RESTAURANT : i32 = 15;
+    const MAX_DISTANCE_TO_OFFER_RESTAURANT: i32 = 15;
     // Despues de este tiempo si no acepto ningun rider vuelvo a buscar
     const TIME_TO_WAIT_FOR_RIDER: Duration = Duration::from_secs(5);
     // La primera vez que se busque rider se le ofrece a los que esten libres a menos de esta distancia
-    const MAX_DISTANCE_TO_OFFER_RIDER : i32 = 15;
+    const MAX_DISTANCE_TO_OFFER_RIDER: i32 = 15;
     // Si no se encontro y se busca por segunda vez, se le ofrece a los que esten libres a menos de esta distancia
-    const MAX_DISTANCE_TO_OFFER_RIDER_ON_RETRY : i32 = 30;
-    const OUT_OF_STOCK_PROBABILITY : f64 = 0.1;
+    const MAX_DISTANCE_TO_OFFER_RIDER_ON_RETRY: i32 = 30;
+    const OUT_OF_STOCK_PROBABILITY: f64 = 0.1;
 
     pub async fn new(id: usize, config: Config) -> Result<Addr<Restaurant>, String> {
         let actor_identifier = ActorIdentifier::new(id, ActorType::Restaurant);
@@ -81,25 +81,23 @@ impl Restaurant {
                 leader_identifier: None,
                 leader_info: None,
                 backup_info: None,
-                gateway: ActorIdentifier::new(0, ActorType::Gateway)
+                pending_msg_to_leader: Vec::new(),
+                gateway: ActorIdentifier::new(0, ActorType::Gateway),
             }
         });
 
         Ok(my_addr)
     }
 
-    fn send_message(&mut self, to_identifier: ActorIdentifier, msg: PedidosRustMessage) {
+    fn send_message(& self, to_identifier: ActorIdentifier, msg: PedidosRustMessage) {
         if to_identifier == self.actor_identifier {
-            self.my_address.do_send(ReceivedMessage {
-                message: msg,
-            });
+            self.my_address.do_send(ReceivedMessage { message: msg });
         } else {
             self.connections.do_send(SendMessageToActor {
                 actor_identifier: to_identifier,
                 message: msg,
             })
         }
-
     }
 
     fn is_leader(&self) -> bool {
@@ -157,9 +155,9 @@ impl Restaurant {
             return;
         }
         if let Some(order) = self.customer_already_connected(customer_identifier) {
-            println!(
-                "Customer {} has an order at restaurant {}",
-                customer_identifier, customer_identifier
+            info!(
+                "{} ya tenía una orden en {}. Le aviso para que la siga esperando",
+                customer_identifier, order.restaurant_identifier
             );
             self.send_message(
                 *customer_identifier,
@@ -180,12 +178,15 @@ impl Restaurant {
                 .restaurants_position
                 .clone()
                 .into_iter()
-                .filter(|restaurant| restaurant.1.distance_to(*customer_position) < Self::MAX_DISTANCE_TO_OFFER_RESTAURANT)
+                .filter(|restaurant| {
+                    restaurant.1.distance_to(*customer_position)
+                        < Self::MAX_DISTANCE_TO_OFFER_RESTAURANT
+                })
                 .collect(),
         };
 
-        println!(
-            "Le envio los restaurantes disponibles al customer: {}",
+        debug!(
+            "Le envío los restaurantes disponibles al Customer: {}",
             customer_identifier
         );
 
@@ -254,7 +255,7 @@ impl Restaurant {
 
         ctx.run_later(Duration::from_secs(2), |restaurant, _ctx| {
             if !restaurant.received_ok_from_election {
-                println!("Soy el nuevo lider, le voy a avisar a todos para que sepan");
+                info!("Soy el nuevo líder, le aviso a todos los restaurantes");
                 restaurant.leader_info = Some(LeaderInfo::default());
                 restaurant.leader_identifier = Some(restaurant.actor_identifier);
                 restaurant.received_ok_from_election = false;
@@ -264,19 +265,73 @@ impl Restaurant {
     }
 
     fn update(&mut self, order: Order, new_state: OrderState) {
-        let update = BackupUpdate {
-            new_state,
-            order,
-        };
+        let update = BackupUpdate { new_state, order };
         if !self.is_leader() {
             if let Some(leader) = self.leader_identifier {
                 self.send_message(leader, PedidosRustMessage::BackupUpdate(update));
             }
             // en este caso, cuando haya leader le voy a mandar un backup inicial directamente
-        } else {
-            if let Some(replica) = self.leader_info.as_mut().expect("Im leader").backup_restaurant {
-                self.send_message(replica, PedidosRustMessage::BackupUpdate(update));
-            }
+        } else if let Some(replica) = self
+            .leader_info
+            .as_mut()
+            .expect("I'm leader")
+            .backup_restaurant
+        {
+            self.send_message(replica, PedidosRustMessage::BackupUpdate(update));
+        }
+    }
+
+    fn check_if_leader_has_backup_and_use_it(&mut self, restaurant: ActorIdentifier) {
+        if !self.is_leader() {
+            return;
+        }
+        let leader_info = self.leader_info.as_mut().expect("Already checked");
+
+        if leader_info.backup_restaurant.is_some() {
+            return;
+        }
+        let leader_info = self.leader_info.as_mut().expect("Already checked");
+        info!( "No tenía replica, aprovecho y {} es mi nueva replica",
+                restaurant);
+        leader_info.backup_restaurant = Some(restaurant);
+        self.send_message(
+            restaurant,
+            PedidosRustMessage::InitialBackup(InitialBackup {
+                restaurant: self.actor_identifier,
+                info: self.orders_info.clone(),
+            }),
+        );
+    }
+
+    fn search_rider(&self, ctx: &mut Context<Self>, order: Order) {
+        let customer = order.customer_identifier;
+
+        let search = SearchRider {
+            order,
+            is_retry: false,
+        };
+
+        if let Some(leader) = self.leader_identifier {
+            self.send_message(leader, PedidosRustMessage::SearchRider(search));
+
+            ctx.run_later(Self::TIME_TO_WAIT_FOR_RIDER, move |restaurant, _ctx| {
+                if let Some(order) = restaurant
+                    .orders_info
+                    .orders_ready_for_pickup
+                    .get(&customer)
+                {
+                    if order.assigned_rider.is_none() {
+                        let search = SearchRider {
+                            order: order.clone(),
+                            is_retry: true,
+                        };
+                        if let Some(leader) = restaurant.leader_identifier {
+                            let msg = PedidosRustMessage::SearchRider(search);
+                            restaurant.send_message(leader, msg)
+                        }
+                    }
+                }
+            });
         }
     }
 }
@@ -286,13 +341,13 @@ impl Handler<NewCustomer> for Restaurant {
     fn handle(&mut self, msg: NewCustomer, _ctx: &mut Context<Self>) -> Self::Result {
         if let Some(leader_id) = self.leader_identifier {
             if self.is_leader() {
-                println!(
-                    "New customer {} en x: {} e y: {}",
+                debug!(
+                    "Nuevo {} en x: {} e y: {}",
                     msg.identifier, msg.position.0, msg.position.1
                 );
                 self.check_customer_has_an_order(&msg.identifier, &msg.position);
             } else {
-                println!("no soy el lider y me llegó el newCustomer, lo reenvio al leader");
+                debug!("No soy el líder y me llegó el nuevo customer, lo reenvío al lider");
                 self.send_message(
                     leader_id,
                     PedidosRustMessage::NewCustomer(NewCustomer {
@@ -302,9 +357,11 @@ impl Handler<NewCustomer> for Restaurant {
                 );
             }
         } else {
-            // probablemente haya que guardarse el mensaje de alguna forma
-            // y cuando sepamos quien es el lider lo reenviamos
-            println!("No leader yet");
+            debug!(
+                "No hay un líder electo en este momento, encolo el mensaje para responderle luego"
+            );
+            self.pending_msg_to_leader
+                .push(PedidosRustMessage::NewCustomer(msg));
         }
     }
 }
@@ -314,23 +371,27 @@ impl Handler<NewRestaurant> for Restaurant {
     fn handle(&mut self, msg: NewRestaurant, _ctx: &mut Context<Self>) -> Self::Result {
         if let Some(leader_identifier) = self.leader_identifier {
             if self.is_leader() {
-                println!(
-                    "New {} en x: {} e y: {}",
+                debug!(
+                    "Nuevo {} en x: {} e y: {}",
                     msg.identifier, msg.restaurant_position.0, msg.restaurant_position.1
                 );
                 self.check_restaurant_already_connected(&msg.identifier);
-                self.leader_info
+                self
+                    .leader_info
                     .as_mut()
                     .expect("Already check that I'm the leader")
                     .restaurants_position
                     .insert(msg.identifier, msg.restaurant_position);
+                self.check_if_leader_has_backup_and_use_it(msg.identifier);
             } else {
                 self.send_message(leader_identifier, PedidosRustMessage::NewRestaurant(msg));
             }
         } else {
-            // probablemente haya que guardarse el mensaje de alguna forma
-            // y cuando sepamos quien es el lider lo reenviamos
-            println!("No leader yet");
+            debug!(
+                "No hay un líder electo en este momento, encolo el mensaje para responderle luego"
+            );
+            self.pending_msg_to_leader
+                .push(PedidosRustMessage::NewRestaurant(msg));
         }
     }
 }
@@ -340,7 +401,7 @@ impl Handler<NewRider> for Restaurant {
     fn handle(&mut self, msg: NewRider, _ctx: &mut Context<Self>) -> Self::Result {
         if let Some(leader_identifier) = self.leader_identifier {
             if self.is_leader() {
-                println!(
+                debug!(
                     "New rider {} en x: {} e y: {}",
                     msg.rider, msg.position.0, msg.position.1
                 );
@@ -349,31 +410,44 @@ impl Handler<NewRider> for Restaurant {
                 self.send_message(leader_identifier, PedidosRustMessage::NewRider(msg));
             }
         } else {
-            // probablemente haya que guardarse el mensaje de alguna forma
-            // y cuando sepamos quien es el lider lo reenviamos
-            println!("No leader yet");
+            debug!(
+                "No hay un líder electo en este momento, encolo el mensaje para responderle luego"
+            );
+            self.pending_msg_to_leader
+                .push(PedidosRustMessage::NewRider(msg));
         }
     }
 }
 
 impl Handler<RestaurantConnected> for Restaurant {
     type Result = ();
-    fn handle(&mut self, msg: RestaurantConnected, _ctx: &mut Context<Self>) -> Self::Result {
-        println!("Now I know who the leader is: {}", msg.leader_identifier);
+    fn handle(&mut self, msg: RestaurantConnected, ctx: &mut Context<Self>) -> Self::Result {
+        info!("Me aceptaron, el lider es {}", msg.leader_identifier);
         self.leader_identifier = Some(msg.leader_identifier);
         if let Some(my_orders) = msg.info {
-            println!("My orders info is: {:?}", my_orders);
+            info!("Ya tenia algunas ordenes {:?}", my_orders);
             self.orders_info = my_orders;
-        }
 
-        // podria ver si tenia mensajes para enviar al lider y enviarlos
+            for order in self.orders_info.orders_in_preparation.values() {
+                let order_clone = order.clone();
+                ctx.run_later(Self::TIME_TO_PREPARE_ORDER, move |_, ctx| {
+                    ctx.address().do_send(OrderReady { order: order_clone })
+                });
+            }
+
+            self.orders_info.orders_ready_for_pickup.iter().for_each(|(_, order)| {
+                if order.assigned_rider.is_none() {
+                    self.search_rider(ctx, order.clone());
+                }
+            });
+        }
     }
 }
 
 impl Handler<Order> for Restaurant {
     type Result = ();
     fn handle(&mut self, msg: Order, ctx: &mut Context<Self>) -> Self::Result {
-        println!(
+        debug!(
             "Arrive order from {} at position: {:?}",
             msg.customer_identifier, msg.customer_position
         );
@@ -381,7 +455,7 @@ impl Handler<Order> for Restaurant {
         let mut rng = rng();
         let out_of_stock = rng.random_bool(Self::OUT_OF_STOCK_PROBABILITY);
         if out_of_stock {
-            println!("No stock for preparing that order");
+            debug!("No stock for preparing that order");
             self.send_message(
                 msg.customer_identifier,
                 PedidosRustMessage::OrderCancelled(OrderCancelled {
@@ -390,9 +464,9 @@ impl Handler<Order> for Restaurant {
             );
             self.send_message(
                 self.gateway,
-                PedidosRustMessage::RefundPayment(RefundPayment{
+                PedidosRustMessage::RefundPayment(RefundPayment {
                     customer: msg.customer_identifier,
-                })
+                }),
             );
             return;
         }
@@ -405,7 +479,7 @@ impl Handler<Order> for Restaurant {
 impl Handler<OrderInPreparation> for Restaurant {
     type Result = ();
     fn handle(&mut self, msg: OrderInPreparation, _ctx: &mut Context<Self>) -> Self::Result {
-        println!(
+        debug!(
             "Starting the preparation of the order for {:?}",
             msg.order.customer_identifier
         );
@@ -435,18 +509,18 @@ impl Handler<OrderInPreparation> for Restaurant {
 impl Handler<OrderReady> for Restaurant {
     type Result = ();
     fn handle(&mut self, msg: OrderReady, ctx: &mut Self::Context) -> Self::Result {
-        println!(
-            "Finished the preparation of the order for {}",
+        info!(
+            "Terminé de preparar el pedido de {}",
             msg.order.customer_identifier
         );
 
-        let mut order = self
+        let order = self
             .orders_info
             .orders_in_preparation
             .remove(&msg.order.customer_identifier);
 
         if order.is_none() {
-            println!("No tengo esa orden");
+            warn!("No tengo esa orden");
             return;
         }
 
@@ -467,29 +541,11 @@ impl Handler<OrderReady> for Restaurant {
 
         self.update(order.clone(), OrderState::ReadyOrder);
 
-        let search = SearchRider {
-            order,
-            is_retry: false,
-        };
 
-        if let Some(leader) = self.leader_identifier {
-            self.send_message(leader, PedidosRustMessage::SearchRider(search));
-            let customer = msg.order.customer_identifier.clone();
-            ctx.run_later(Self::TIME_TO_WAIT_FOR_RIDER, move |restaurant, _ctx| {
-                if let Some(order) = restaurant.orders_info.orders_ready_for_pickup.get(&customer) {
-                    if order.assigned_rider.is_none() {
-                        let search = SearchRider {
-                            order: order.clone(),
-                            is_retry: true,
-                        };
-                        if let Some(leader) = restaurant.leader_identifier {
-                            let msg = PedidosRustMessage::SearchRider(search);
-                            restaurant.send_message(leader, msg)
-                        }
-                    }
-                }
-            });
-        }
+        self.search_rider(ctx, order);
+
+
+
         // TODO si no habia lider, cuando me llegue el coordinator tengo que repasar por las ordenes que no tienen rider
     }
 }
@@ -498,12 +554,12 @@ impl Handler<SearchRider> for Restaurant {
     type Result = ();
     fn handle(&mut self, msg: SearchRider, _ctx: &mut Context<Self>) -> Self::Result {
         if !self.is_leader() {
-            println!("No debería haber recibido esto");
+            debug!("No debería haber recibido esto");
             return;
         }
 
-        println!(
-            "Parece que estan buscando un rider para: {}",
+        debug!(
+            "Parece que están buscando un rider para: {}",
             msg.order.customer_identifier
         );
 
@@ -521,12 +577,12 @@ impl Handler<SearchRider> for Restaurant {
 
         for (rider, state_and_position) in leader_info.connected_riders.clone() {
             if state_and_position.0 == RiderState::Free {
-                println!("{} esta libre", rider);
+                debug!("{} esta libre", rider);
                 let position = state_and_position.1;
                 // HORRIBLE pero sino tengo que ver cual es mayor y restarlo al menos, todas las posiciones pueden ser i32 el dia de mañana
                 let distance = position.distance_to(restaurant_position);
                 if distance < max_distance_to_offer {
-                    println!(
+                    debug!(
                         "Esta bastante cerca, a tan solo {}. Le mando un offer",
                         distance
                     );
@@ -535,19 +591,19 @@ impl Handler<SearchRider> for Restaurant {
                     };
                     self.send_message(rider, PedidosRustMessage::DeliveryOffer(offer))
                 } else {
-                    println!("Esta lejisimos, a {}", distance);
+                    debug!("Esta lejisimos, a {}", distance);
                 }
             }
         }
 
-        println!("Enviadas todas las ofertas de laburito");
+        debug!("Enviadas todas las ofertas de laburito");
     }
 }
 
 impl Handler<AcceptDelivery> for Restaurant {
     type Result = ();
     fn handle(&mut self, msg: AcceptDelivery, _ctx: &mut Context<Self>) -> Self::Result {
-        println!(
+        debug!(
             "{} quiere tomar la orden de {}",
             msg.rider, msg.order.customer_identifier
         );
@@ -557,7 +613,7 @@ impl Handler<AcceptDelivery> for Restaurant {
             .remove(&msg.order.customer_identifier);
         if let Some(mut order_for_pickup) = for_pickup {
             if order_for_pickup.assigned_rider.is_none() {
-                println!("No hay rider asignado para esa orden, lo asigno");
+                debug!("No hay rider asignado para esa orden, lo asigno");
                 order_for_pickup.assigned_rider = Some(msg.rider);
             }
             // Con esto resuelvo los dos casos, si no era none, va a ver que el no es el rider asignado
@@ -573,7 +629,7 @@ impl Handler<AcceptDelivery> for Restaurant {
                 PedidosRustMessage::DeliveryConfirmation(confirmation),
             );
         } else {
-            println!(
+            debug!(
                 "Ni siquiera la tengo para pickup, capaz ya se la llevo otro o se confundio el tipo, se la doy como vino, con el None"
             );
             let rejected = DeliveryConfirmation {
@@ -590,7 +646,7 @@ impl Handler<AcceptDelivery> for Restaurant {
 impl Handler<PickupOrder> for Restaurant {
     type Result = ();
     fn handle(&mut self, msg: PickupOrder, _ctx: &mut Context<Self>) -> Self::Result {
-        println!(
+        debug!(
             "Ahi se llevan la orden de {}",
             msg.order.customer_identifier
         );
@@ -623,8 +679,8 @@ impl Handler<CancelOrder> for Restaurant {
             remove_order_from_orders_info(res_orders, &msg.order.customer_identifier);
         }
 
-        println!("Order was canceled, reason: {:?}", msg.reason);
-        let customer = msg.order.customer_identifier.clone();
+        debug!("Order was canceled, reason: {:?}", msg.reason);
+        let customer = msg.order.customer_identifier;
         // TODO ver que pasa si justo era para mi esta orden porque se va a hacer recursivo
         // tal vez arriba se puede en lugar de ver si soy el lider, ver si la orden es mia o de otro
         self.send_message(
@@ -635,9 +691,7 @@ impl Handler<CancelOrder> for Restaurant {
         // Aca se tendria que mandar al gatway
         self.send_message(
             self.gateway,
-            PedidosRustMessage::RefundPayment(RefundPayment {
-                customer
-            }),
+            PedidosRustMessage::RefundPayment(RefundPayment { customer }),
         );
     }
 }
@@ -646,7 +700,7 @@ impl Handler<RiderStatus> for Restaurant {
     type Result = ();
     fn handle(&mut self, msg: RiderStatus, _ctx: &mut Context<Self>) -> Self::Result {
         if self.is_leader() {
-            println!(
+            debug!(
                 "{} is now {} at position ({}, {})",
                 msg.rider, msg.state, msg.position.0, msg.position.1
             );
@@ -686,33 +740,28 @@ impl Handler<OrderDelivered> for Restaurant {
 impl Handler<Disconnection> for Restaurant {
     type Result = ();
     fn handle(&mut self, msg: Disconnection, ctx: &mut Context<Self>) -> Self::Result {
-        println!("Disconnected actor: {}", msg.disconnected_actor);
+        debug!("Disconnected actor: {}", msg.disconnected_actor);
         // Ver si en realidad hay que guardarse algo si era un rider
 
         if self.leader_identifier == Some(msg.disconnected_actor) {
-            println!("Se desconecto el lider, voy a iniciar la eleccion");
+            debug!("Se desconecto el lider, voy a iniciar la eleccion");
             self.send_election_to_bigger_id_restaurants(ctx);
         }
 
-        if self.is_leader() {
-            if msg.disconnected_actor.actor_type == ActorType::Restaurant {
-                self.leader_info
-                    .as_mut()
-                    .expect("Already check that I'm the leader")
-                    .restaurants_position
-                    .remove(&msg.disconnected_actor);
-            }
+        if self.is_leader() && msg.disconnected_actor.actor_type == ActorType::Restaurant {
+            self.leader_info
+                .as_mut()
+                .expect("Already check that I'm the leader")
+                .restaurants_position
+                .remove(&msg.disconnected_actor);
         }
     }
 }
 
 impl Handler<Coordinator> for Restaurant {
     type Result = ();
-    fn handle(&mut self, msg: Coordinator, _ctx: &mut Context<Self>) -> Self::Result {
-        println!(
-            "Tenemos un nuevo coordinator, el grande de {}",
-            msg.new_leader
-        );
+    fn handle(&mut self, msg: Coordinator, ctx: &mut Context<Self>) -> Self::Result {
+        info!("Tenemos un nuevo lider, el grande de {}", msg.new_leader);
         self.leader_identifier = Some(msg.new_leader);
         self.received_ok_from_election = false;
         self.send_message(
@@ -722,13 +771,41 @@ impl Handler<Coordinator> for Restaurant {
                 info: self.orders_info.clone(),
             }),
         );
+
+        if let Some((prev_lider, prev_lider_backup)) = self.backup_info.take() {
+            info!(
+                "Yo era la replica del lider anterior ({}), le mando al nuevo lider esa info por si se reconecta",
+                prev_lider
+            );
+            self.send_message(
+                msg.new_leader,
+                PedidosRustMessage::InitialBackup(InitialBackup {
+                    restaurant: prev_lider,
+                    info: prev_lider_backup,
+                }),
+            );
+        }
+
+        ctx.run_later(Duration::from_secs(2), move |restaurant, _ctx| {
+            // Esto se hace porque el lider necesita tener informacion de los backups iniciales antes de empezar a aceptar nuevas conexiones
+            // Con este tiempo debería ser suficiente para que reciba todos los backups
+            info!("Ahora que el lider esta mas tranquilo, le mando unos mensajes que habian quedado pendientes");
+            if let Some(leader) = restaurant.leader_identifier {
+                if leader != msg.new_leader {
+                    return;
+                }
+                while let Some(msg) = restaurant.pending_msg_to_leader.pop() {
+                    restaurant.send_message(leader, msg);
+                }
+            }
+        });
     }
 }
 
 impl Handler<OkElection> for Restaurant {
     type Result = ();
     fn handle(&mut self, _msg: OkElection, _ctx: &mut Context<Self>) -> Self::Result {
-        println!("Recibi un OkElection, hay alguien con mayor id para ser lider :(");
+        info!("Recibí un OK, hay alguien con mayor id que yo para ser líder :(");
 
         self.received_ok_from_election = true;
     }
@@ -737,10 +814,10 @@ impl Handler<OkElection> for Restaurant {
 impl Handler<Election> for Restaurant {
     type Result = ();
     fn handle(&mut self, msg: Election, ctx: &mut Context<Self>) -> Self::Result {
-        println!("Recibi mensaje election de: {}", msg.restaurant);
+        debug!("Recibí mensaje election de: {}", msg.restaurant);
 
         if self.actor_identifier.id > msg.restaurant.id {
-            println!("Soy mas grande, asi que el voy a decir ok, que sigo yo, que no se preocupe");
+            debug!("Soy mas grande, asi que le voy a decir OK, que sigo yo, que no se preocupe");
             self.send_message(
                 msg.restaurant,
                 PedidosRustMessage::OkElection(OkElection {}),
@@ -753,14 +830,23 @@ impl Handler<Election> for Restaurant {
 impl Handler<InitialBackup> for Restaurant {
     type Result = ();
     fn handle(&mut self, msg: InitialBackup, _ctx: &mut Context<Self>) -> Self::Result {
-        if self.leader_info.is_none() {
+        if !self.is_leader() {
+            if Some(msg.restaurant) == self.leader_identifier {
+                info!("Fui elegido como la réplica del líder, bien ahi");
+                self.backup_info = Some((msg.restaurant, msg.info));
+            } else {
+                warn!(
+                    "Me llego un mensaje de backup inicial pero no soy el líder, y tampoco es el líder quien lo manda como para pedirme que sea su réplica"
+                )
+            }
             return;
         }
-        let leader_info = self.leader_info.as_mut().unwrap();
-        leader_info
+
+        self.leader_info.as_mut().expect("Already checked")
             .restaurants_orders_info
             .insert(msg.restaurant, msg.info);
-        println!("Recibi el backup de: {}", msg.restaurant);
+        debug!("Recibí el backup inicial de: {}", msg.restaurant);
+        self.check_if_leader_has_backup_and_use_it(msg.restaurant);
     }
 }
 
@@ -768,8 +854,8 @@ impl Handler<PaymentReleased> for Restaurant {
     type Result = ();
 
     fn handle(&mut self, msg: PaymentReleased, _ctx: &mut Self::Context) -> Self::Result {
-        println!(
-            "Recibi {} pesos por la orden de {}",
+        info!(
+            "El gateway me liberó {} pesos por la orden de {}",
             msg.amount, msg.customer
         );
     }
@@ -788,7 +874,13 @@ impl Handler<BackupUpdate> for Restaurant {
                     .restaurants_orders_info
                     .get_mut(&msg.order.restaurant_identifier)
                     .expect("Leader should have backup for all the restaurants"),
-                false => &mut self.backup_info.as_mut().expect("Backup info is some").1,
+                false => {
+                    &mut self
+                        .backup_info
+                        .as_mut()
+                        .expect("Backup info is some checked on condition")
+                        .1
+                }
             };
 
             if msg.new_state == OrderState::PreparingOrder {
@@ -864,7 +956,7 @@ impl Handler<ReceivedMessage> for Restaurant {
             PedidosRustMessage::OrderDelivered(order_delivered) => {
                 ctx.address().do_send(order_delivered)
             }
-            _ => println!("Unexpected message: {:?}", msg.message),
+            _ => warn!("Unexpected message: {:?}", msg.message),
         }
     }
 }
@@ -879,13 +971,18 @@ impl Actor for Restaurant {
                 restaurant_position: self.position,
             };
 
-            println!("Sending my info to first restaurant I connected to");
+            info!(
+                "Le aviso que quiero empezar a trabajar a {}, el primer restaurante al que me pude conectar",
+                first_restaurant_identifier
+            );
             self.send_message(
                 first_restaurant_identifier,
                 PedidosRustMessage::NewRestaurant(new_restaurant),
             );
         } else {
-            println!("No first_restaurant id detected. Should be leader");
+            info!(
+                "No hay Restaurantes conectados. Me convierto en el líder. Le aviso a todos por si quedo algun rider o customer esperando."
+            );
             self.leader_info = Some(LeaderInfo::default());
             self.leader_identifier = Some(self.actor_identifier);
             self.leader_info

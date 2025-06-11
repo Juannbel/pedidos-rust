@@ -67,7 +67,8 @@ impl FromStr for ActorIdentifier {
             _ => return Err(format!("Invalid actor type: {}", parts[0])),
         };
 
-        let id = parts[1].parse::<usize>()
+        let id = parts[1]
+            .parse::<usize>()
             .map_err(|_| format!("Invalid ID: {}", parts[1]))?;
 
         Ok(ActorIdentifier { id, actor_type })

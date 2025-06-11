@@ -3,10 +3,11 @@ use common::actor_identifier::{ActorIdentifier, ActorType};
 use common::config::Config;
 use common::messages::{ReceivedMessage, SendMessageToActor};
 use common::pedidos_rust_messages::{
-    NewRestaurant, PaymentAuthorization, PaymentAuthorizationResponse, PaymentRefunded,
-    PaymentReleased, PedidosRustMessage, RefundPayment, ReleasePayment,
+    PaymentAuthorization, PaymentAuthorizationResponse, PaymentRefunded, PaymentReleased,
+    PedidosRustMessage, RefundPayment, ReleasePayment,
 };
 use common::tcp_connections::TcpConnections;
+use log::{debug, info};
 use rand::{Rng, rng};
 use std::collections::HashMap;
 
@@ -17,14 +18,13 @@ struct Payment {
 }
 
 pub(crate) struct Gateway {
-    identifier: ActorIdentifier,
     connections: Addr<TcpConnections>,
     // La clave es el customer
     pending_payments: HashMap<ActorIdentifier, Payment>,
 }
 
 impl Gateway {
-    const AUTHORIZATION_RATE : f64 = 0.8;
+    const AUTHORIZATION_RATE: f64 = 0.8;
     pub async fn new(id: usize, config: Config) -> Result<Addr<Gateway>, String> {
         let identifier = ActorIdentifier::new(id, ActorType::Gateway);
 
@@ -35,7 +35,6 @@ impl Gateway {
         let my_addr = Gateway::create(move |ctx| {
             connections.set_actor_addr(ctx.address().recipient());
             Self {
-                identifier,
                 connections: connections.start(),
                 pending_payments: HashMap::new(),
             }
@@ -59,8 +58,8 @@ impl Actor for Gateway {
 impl Handler<PaymentAuthorization> for Gateway {
     type Result = ();
 
-    fn handle(&mut self, msg: PaymentAuthorization, ctx: &mut Self::Context) -> Self::Result {
-        println!(
+    fn handle(&mut self, msg: PaymentAuthorization, _ctx: &mut Self::Context) -> Self::Result {
+        info!(
             "Quieren que autorize el pago de {} pesos desde {} a {}",
             msg.monto, msg.customer, msg.restaurant
         );
@@ -74,9 +73,9 @@ impl Handler<PaymentAuthorization> for Gateway {
             };
 
             self.pending_payments.insert(msg.customer, payment);
-            println!("Autorizado")
+            info!("Autorizado")
         } else {
-            println!("No le alcanzo la plata")
+            info!("No le alcanzo la plata")
         }
 
         self.send_message(
@@ -92,10 +91,10 @@ impl Handler<PaymentAuthorization> for Gateway {
 impl Handler<RefundPayment> for Gateway {
     type Result = ();
 
-    fn handle(&mut self, msg: RefundPayment, ctx: &mut Self::Context) -> Self::Result {
+    fn handle(&mut self, msg: RefundPayment, _ctx: &mut Self::Context) -> Self::Result {
         let customer_payment = self.pending_payments.remove(&msg.customer);
         if let Some(payment) = customer_payment {
-            println!("Devolucion de {} pesos a {}", payment.amount, msg.customer);
+            info!("Devolucion de {} pesos a {}", payment.amount, msg.customer);
         }
 
         self.send_message(
@@ -111,7 +110,7 @@ impl Handler<ReleasePayment> for Gateway {
     fn handle(&mut self, msg: ReleasePayment, _ctx: &mut Self::Context) -> Self::Result {
         let customer_payment = self.pending_payments.remove(&msg.customer);
         if let Some(payment) = customer_payment {
-            println!(
+            info!(
                 "Libero {} pesos al {} por la orden de {}",
                 payment.amount, payment.restaurant, payment.customer
             );
@@ -140,7 +139,7 @@ impl Handler<ReceivedMessage> for Gateway {
                 ctx.address().do_send(release_payment)
             }
             PedidosRustMessage::Disconnection(_disconnection) => {}
-            _ => println!("Unexpected message: {:?}", msg.message),
+            _ => debug!("Unexpected message: {:?}", msg.message),
         }
     }
 }

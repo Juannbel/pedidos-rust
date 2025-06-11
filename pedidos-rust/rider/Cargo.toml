@@ -10,3 +10,4 @@ actix_async_handler = "0.1.0"
 common = { path = "../common" }
 rand = "0.9.1"
 tokio = "1.45.1"
+log = "0.4.27"

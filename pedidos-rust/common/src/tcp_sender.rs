@@ -5,6 +5,7 @@ use crate::pedidos_rust_messages::PedidosRustMessage;
 use crate::tcp_connections::TcpConnections;
 use actix::{Actor, ActorContext, Addr, Context, Handler, Recipient, StreamHandler};
 use actix_async_handler::async_handler;
+use log::debug;
 use tokio::io::{AsyncWriteExt, WriteHalf};
 use tokio::net::TcpStream;
 
@@ -46,16 +47,12 @@ impl StreamHandler<Result<String, std::io::Error>> for TcpSender {
                 self.actor_addr.do_send(ReceivedMessage {
                     message: pedidos_rust_message,
                 });
-            } else {
-                println!("ERROR deserializing PedidosRustMessage");
             }
-        } else {
-            println!("ERROR")
         }
     }
 
     fn finished(&mut self, ctx: &mut Self::Context) {
-        println!("{} gone", self.other_actor_identifier);
+        debug!("{} desconectado", self.other_actor_identifier);
 
         let disconnection = pedidos_rust_messages::Disconnection {
             disconnected_actor: self.other_actor_identifier,

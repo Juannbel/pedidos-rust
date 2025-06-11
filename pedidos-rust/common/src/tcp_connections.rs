@@ -8,6 +8,7 @@ use crate::config::Config;
 use actix::fut::wrap_future;
 use actix::{Actor, Addr, AsyncContext, Context, Handler, Recipient, StreamHandler};
 use actix_async_handler::async_handler;
+use log::{debug, warn};
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, split};
@@ -61,7 +62,7 @@ async fn accept_connection(tcp_connections_addr: Addr<TcpConnections>, listener:
                 tcp_stream: stream,
             });
         } else {
-            println!("Bad actor identifier")
+            warn!("Bad actor identifier")
         }
     }
 }
@@ -211,7 +212,7 @@ impl Handler<Broadcast> for TcpConnections {
 
     fn handle(&mut self, msg: Broadcast, ctx: &mut Context<Self>) -> Self::Result {
         if self.actor_identifier.actor_type != ActorType::Restaurant {
-            println!("No deberia usar este metodo alguien que no es un restaurante");
+            debug!("No deberia usar este metodo alguien que no es un restaurante");
             return;
         }
 
