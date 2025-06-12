@@ -149,6 +149,8 @@ impl Handler<DeliveryOffer> for Rider {
                         }
                     }
                 });
+            } else {
+                info!("Estoy cansado de pedalear, que se maneje otro");
             }
         }
     }
@@ -195,7 +197,7 @@ impl Handler<GoToTarget> for Rider {
         }
 
         if self.position != target {
-            info!("Pedaleando desde {:?} hacia {:?}", self.position, target);
+            debug!("Estoy en {:?}", self.position);
             ctx.run_later(Self::TIME_TO_MOVE_A_BLOCK, |_, ctx| {
                 ctx.address().do_send(GoToTarget {});
             });
@@ -214,12 +216,21 @@ impl Handler<ArrivedToTarget> for Rider {
                         order: order.clone(),
                     }),
                 );
+                info!("Ya retiré el pedido, lo voy a entregar");
+                info!(
+                    "Pedaleando desde {:?} hacia {:?}",
+                    self.position, order.customer_position
+                );
                 self.current_state = RiderState::DeliveringOrderToDiner(order);
                 self.update_status();
-                info!("Ya retiré el pedido, lo voy a entregar");
                 ctx.address().do_send(GoToTarget {});
             }
             RiderState::DeliveringOrderToDiner(order) => {
+                info!("Pedido entregado al cliente, ahora estoy libre para seguir laburando");
+                info!(
+                    "Pedaleando desde {:?} hacia {:?} que es mi base",
+                    self.position, self.initial_position
+                );
                 self.send_message(
                     order.customer_identifier,
                     PedidosRustMessage::OrderDelivered(OrderDelivered {
@@ -242,7 +253,6 @@ impl Handler<ArrivedToTarget> for Rider {
                 self.current_state = RiderState::Free;
                 self.update_status();
 
-                info!("Pedido entregado al cliente, ahora estoy libre para seguir laburando");
                 ctx.address().do_send(GoToTarget {});
             }
             _ => {
@@ -264,6 +274,10 @@ impl Handler<DeliveryConfirmation> for Rider {
 
             if Some(self.identifier) == msg.order.assigned_rider {
                 info!("Me confirmaron el reparto a mi, yendo a buscarlo. Arranca la pedaleada.");
+                info!(
+                    "Pedaleando desde {:?} hacia el restaurante en {:?}",
+                    self.position, msg.order.restaurant_position
+                );
 
                 self.current_state = RiderState::GoingToPickUpOrder(msg.order.clone());
                 ctx.address().do_send(GoToTarget {});

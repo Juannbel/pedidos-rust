@@ -197,6 +197,7 @@ pub struct RiderConnected {
 #[rtype(result = "()")]
 pub struct InitialBackup {
     pub restaurant: ActorIdentifier,
+    pub position: Position,
     pub info: RestaurantOrdersInfo,
 }
 
