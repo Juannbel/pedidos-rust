@@ -1,4 +1,3 @@
-use std::collections::hash_map::Entry::Vacant;
 use actix::{Actor, Addr, AsyncContext, Context, Handler};
 use actix_async_handler::async_handler;
 use common::{
@@ -19,6 +18,7 @@ use common::{
 use log::{debug, info, warn};
 use rand::{Rng, rng};
 use std::collections::HashMap;
+use std::collections::hash_map::Entry::Vacant;
 use tokio::time::Duration;
 
 #[derive(Default)]
@@ -258,7 +258,12 @@ impl Restaurant {
             if !restaurant.received_ok_from_election {
                 info!("Soy el nuevo líder, le aviso a todos los restaurantes");
                 restaurant.leader_info = Some(LeaderInfo::default());
-                restaurant.leader_info.as_mut().expect("Look upside").restaurants_position.insert(restaurant.actor_identifier, restaurant.position);
+                restaurant
+                    .leader_info
+                    .as_mut()
+                    .expect("Look upside")
+                    .restaurants_position
+                    .insert(restaurant.actor_identifier, restaurant.position);
                 restaurant.leader_identifier = Some(restaurant.actor_identifier);
                 restaurant.received_ok_from_election = false;
                 restaurant.broadcast_coordinator();
@@ -266,7 +271,7 @@ impl Restaurant {
         });
     }
 
-    fn update(& self, order: Order, new_state: OrderState) {
+    fn update(&self, order: Order, new_state: OrderState) {
         let update = BackupUpdate { new_state, order };
         if !self.is_leader() {
             if let Some(leader) = self.leader_identifier {
@@ -302,12 +307,17 @@ impl Restaurant {
             restaurant,
             PedidosRustMessage::InitialBackup(InitialBackup {
                 restaurant: self.actor_identifier,
-                position : self.position,
+                position: self.position,
                 info: self.orders_info.clone(),
             }),
         );
     }
-    fn wait_for_rider_confirmation(&mut self, _ctx : &mut Context<Self>, customer : ActorIdentifier, already_tried : bool) -> bool {
+    fn wait_for_rider_confirmation(
+        &mut self,
+        _ctx: &mut Context<Self>,
+        customer: ActorIdentifier,
+        already_tried: bool,
+    ) -> bool {
         if let Some(order) = self
             .orders_info
             .orders_ready_for_pickup
@@ -322,10 +332,12 @@ impl Restaurant {
                     };
                     self.send_message(
                         order.customer_identifier,
-                        PedidosRustMessage::CancelOrder(cancel)
+                        PedidosRustMessage::CancelOrder(cancel),
                     );
 
-                    self.orders_info.orders_ready_for_pickup.remove(&order.customer_identifier);
+                    self.orders_info
+                        .orders_ready_for_pickup
+                        .remove(&order.customer_identifier);
                     self.update(order, OrderState::Canceled);
                 } else {
                     let search = SearchRider {
@@ -829,7 +841,7 @@ impl Handler<Coordinator> for Restaurant {
                 msg.new_leader,
                 PedidosRustMessage::InitialBackup(InitialBackup {
                     restaurant: prev_leader.0,
-                    position : prev_leader.1,
+                    position: prev_leader.1,
                     info: prev_leader_backup,
                 }),
             );
@@ -891,12 +903,11 @@ impl Handler<InitialBackup> for Restaurant {
             return;
         }
 
-        let leader_info = self.leader_info
-            .as_mut()
-            .expect("Already checked");
+        let leader_info = self.leader_info.as_mut().expect("Already checked");
 
-
-        leader_info.restaurants_orders_info.insert(msg.restaurant, msg.info);
+        leader_info
+            .restaurants_orders_info
+            .insert(msg.restaurant, msg.info);
         if let Vacant(e) = leader_info.restaurants_position.entry(msg.restaurant) {
             e.insert(msg.position);
         }

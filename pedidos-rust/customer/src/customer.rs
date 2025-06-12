@@ -268,10 +268,7 @@ impl Handler<PaymentAuthorizationResponse> for Customer {
             info!(
                 "El gateway me dijo que esta bien el pago, ahora si le mando la orden al restaurante"
             );
-            let order = self
-                .order
-                .clone()
-                .expect("Set when sent the authorization");
+            let order = self.order.clone().expect("Set when sent the authorization");
             self.send_message(
                 order.restaurant_identifier,
                 PedidosRustMessage::Order(order),
