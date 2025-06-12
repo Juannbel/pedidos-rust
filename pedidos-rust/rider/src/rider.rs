@@ -282,7 +282,7 @@ impl Handler<DeliveryConfirmation> for Rider {
                 self.current_state = RiderState::GoingToPickUpOrder(msg.order.clone());
                 ctx.address().do_send(GoToTarget {});
             } else {
-                debug!("Se la asignaron a otro :(, vuelvo a estar libre");
+                info!("Se la asignaron a otro :(, vuelvo a estar libre");
                 self.current_state = RiderState::Free;
             }
         }

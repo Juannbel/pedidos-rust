@@ -16,6 +16,7 @@ use common::{
     tcp_connections::TcpConnections,
 };
 use log::{debug, info, warn};
+use rand::seq::IteratorRandom;
 use rand::{Rng, rng};
 use std::collections::HashMap;
 use std::collections::hash_map::Entry::Vacant;
@@ -266,6 +267,15 @@ impl Restaurant {
                     .insert(restaurant.actor_identifier, restaurant.position);
                 restaurant.leader_identifier = Some(restaurant.actor_identifier);
                 restaurant.received_ok_from_election = false;
+                if let Some(((prev_leader, _), prev_leader_info)) = restaurant.backup_info.take() {
+                    info!("Aparte era la replica del lider, asi que le voy a guardar esa info");
+                    restaurant
+                        .leader_info
+                        .as_mut()
+                        .expect("I'm leader")
+                        .restaurants_orders_info
+                        .insert(prev_leader, prev_leader_info);
+                }
                 restaurant.broadcast_coordinator();
             }
         });
@@ -326,13 +336,23 @@ impl Restaurant {
         {
             if order.assigned_rider.is_none() {
                 if already_tried {
-                    let cancel = CancelOrder {
-                        order: order.clone(),
+                    info!(
+                        "No encontré rider para mandarle la orden a {}, le cancelo y le mando un refund",
+                        order.customer_identifier
+                    );
+                    let cancel = OrderCancelled {
                         reason: CancellationReason::NoRiderAvailable,
                     };
                     self.send_message(
                         order.customer_identifier,
-                        PedidosRustMessage::CancelOrder(cancel),
+                        PedidosRustMessage::OrderCancelled(cancel),
+                    );
+
+                    self.send_message(
+                        self.gateway,
+                        PedidosRustMessage::RefundPayment(RefundPayment {
+                            customer: order.customer_identifier,
+                        }),
                     );
 
                     self.orders_info
@@ -340,6 +360,10 @@ impl Restaurant {
                         .remove(&order.customer_identifier);
                     self.update(order, OrderState::Canceled);
                 } else {
+                    info!(
+                        "No encontré rider para mandarle la orden a {}, voy a reintentar una vez mas",
+                        order.customer_identifier
+                    );
                     let search = SearchRider {
                         order: order.clone(),
                         is_retry: true,
@@ -467,7 +491,7 @@ impl Handler<RestaurantConnected> for Restaurant {
         info!("Me aceptaron, el líder es {}", msg.leader_identifier);
         self.leader_identifier = Some(msg.leader_identifier);
         if let Some(my_orders) = msg.info {
-            info!("Ya tenia algunas ordenes {:?}", my_orders);
+            info!("Ya tenia algunas ordenes");
             self.orders_info = my_orders;
 
             self.orders_info
@@ -540,8 +564,8 @@ impl Handler<Order> for Restaurant {
 impl Handler<OrderInPreparation> for Restaurant {
     type Result = ();
     fn handle(&mut self, msg: OrderInPreparation, _ctx: &mut Context<Self>) -> Self::Result {
-        debug!(
-            "Empezando la preparación del pedido de: {:?}",
+        info!(
+            "Empezando la preparación del pedido de: {}",
             msg.order.customer_identifier
         );
 
@@ -808,11 +832,43 @@ impl Handler<Disconnection> for Restaurant {
         }
 
         if self.is_leader() && msg.disconnected_actor.actor_type == ActorType::Restaurant {
-            self.leader_info
-                .as_mut()
-                .expect("Already check that I'm the leader")
-                .restaurants_position
-                .remove(&msg.disconnected_actor);
+            let mut new_replica = None;
+            {
+                let leader_info = self
+                    .leader_info
+                    .as_mut()
+                    .expect("Already check that I'm the leader");
+
+                leader_info
+                    .restaurants_position
+                    .remove(&msg.disconnected_actor);
+                if leader_info.backup_restaurant == Some(msg.disconnected_actor) {
+                    info!("Se desconecto mi replica");
+                    if let Some(chosen_replica) = leader_info
+                        .restaurants_position
+                        .iter()
+                        .choose(&mut rand::rng())
+                    {
+                        info!("Ahora mi replica va a ser {}", chosen_replica.0);
+                        new_replica = Some(*chosen_replica.0);
+                        leader_info.backup_restaurant = new_replica;
+                    } else {
+                        info!("No hay otra para elegir, asi que esperare a que se conecte alguien");
+                        leader_info.backup_restaurant = None;
+                    }
+                }
+            }
+
+            if let Some(new_replica) = new_replica {
+                self.send_message(
+                    new_replica,
+                    PedidosRustMessage::InitialBackup(InitialBackup {
+                        restaurant: self.actor_identifier,
+                        position: self.position,
+                        info: self.orders_info.clone(),
+                    }),
+                );
+            }
         }
     }
 }
@@ -833,6 +889,8 @@ impl Handler<Coordinator> for Restaurant {
         );
 
         if let Some((prev_leader, prev_leader_backup)) = self.backup_info.take() {
+            // TODO. Si mandamos el initial backup, el otro va a marcar al prev leader como conectado cuando no lo esta
+            // de alguna forma hay que avisar que lo que se manda es el backup de alguien para que no lo agregue a los conectados
             info!(
                 "Yo era la replica del líder anterior ({}), le mando al nuevo líder esa info por si se reconecta",
                 prev_leader.0
