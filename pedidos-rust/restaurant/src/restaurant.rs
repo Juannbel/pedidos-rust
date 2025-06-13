@@ -43,7 +43,8 @@ pub(crate) struct Restaurant {
     pending_msg_to_leader: Vec<PedidosRustMessage>,
     // connected_riders: HashMap<ActorIdentifier, RiderState>,
     leader_info: Option<LeaderInfo>,
-    backup_info: Option<((ActorIdentifier, Position), RestaurantOrdersInfo)>,
+    // Si soy la replica del lider, esto es Some y tiene su info
+    backup_info: Option<(ActorIdentifier, RestaurantOrdersInfo)>,
     gateway: ActorIdentifier,
 }
 
@@ -267,8 +268,8 @@ impl Restaurant {
                     .insert(restaurant.actor_identifier, restaurant.position);
                 restaurant.leader_identifier = Some(restaurant.actor_identifier);
                 restaurant.received_ok_from_election = false;
-                if let Some(((prev_leader, _), prev_leader_info)) = restaurant.backup_info.take() {
-                    info!("Aparte era la replica del lider, asi que le voy a guardar esa info");
+                if let Some((prev_leader, prev_leader_info)) = restaurant.backup_info.take() {
+                    info!("Aparte yo era la replica del lider, asi que le voy a guardar esa info por si se reconecta");
                     restaurant
                         .leader_info
                         .as_mut()
@@ -317,7 +318,7 @@ impl Restaurant {
             restaurant,
             PedidosRustMessage::InitialBackup(InitialBackup {
                 restaurant: self.actor_identifier,
-                position: self.position,
+                position: None,
                 info: self.orders_info.clone(),
             }),
         );
@@ -695,7 +696,7 @@ impl Handler<AcceptDelivery> for Restaurant {
             .remove(&msg.order.customer_identifier);
         if let Some(mut order_for_pickup) = for_pickup {
             if order_for_pickup.assigned_rider.is_none() {
-                debug!("No hay rider asignado para esa orden, lo asigno");
+                info!("{} es el rider asignado para la orden de {}", msg.rider, msg.order.customer_identifier);
                 order_for_pickup.assigned_rider = Some(msg.rider);
             }
             // Con esto resuelvo los dos casos, si no era none, va a ver que él no es el rider asignado
@@ -864,7 +865,7 @@ impl Handler<Disconnection> for Restaurant {
                     new_replica,
                     PedidosRustMessage::InitialBackup(InitialBackup {
                         restaurant: self.actor_identifier,
-                        position: self.position,
+                        position: None,
                         info: self.orders_info.clone(),
                     }),
                 );
@@ -883,7 +884,7 @@ impl Handler<Coordinator> for Restaurant {
             msg.new_leader,
             PedidosRustMessage::InitialBackup(InitialBackup {
                 restaurant: self.actor_identifier,
-                position: self.position,
+                position: Some(self.position),
                 info: self.orders_info.clone(),
             }),
         );
@@ -893,13 +894,13 @@ impl Handler<Coordinator> for Restaurant {
             // de alguna forma hay que avisar que lo que se manda es el backup de alguien para que no lo agregue a los conectados
             info!(
                 "Yo era la replica del líder anterior ({}), le mando al nuevo líder esa info por si se reconecta",
-                prev_leader.0
+                prev_leader
             );
             self.send_message(
                 msg.new_leader,
                 PedidosRustMessage::InitialBackup(InitialBackup {
-                    restaurant: prev_leader.0,
-                    position: prev_leader.1,
+                    restaurant: prev_leader,
+                    position: None,
                     info: prev_leader_backup,
                 }),
             );
@@ -952,7 +953,7 @@ impl Handler<InitialBackup> for Restaurant {
         if !self.is_leader() {
             if Some(msg.restaurant) == self.leader_identifier {
                 info!("Fui elegido como la réplica del líder, bien ahi");
-                self.backup_info = Some(((msg.restaurant, msg.position), msg.info));
+                self.backup_info = Some((msg.restaurant, msg.info));
             } else {
                 warn!(
                     "Me llego un mensaje de backup inicial pero no soy el líder, y tampoco es el líder quien lo manda como para pedirme que sea su réplica"
@@ -966,11 +967,16 @@ impl Handler<InitialBackup> for Restaurant {
         leader_info
             .restaurants_orders_info
             .insert(msg.restaurant, msg.info);
-        if let Vacant(e) = leader_info.restaurants_position.entry(msg.restaurant) {
-            e.insert(msg.position);
+        if let Some(position) = msg.position {
+            if let Vacant(e) = leader_info.restaurants_position.entry(msg.restaurant) {
+                e.insert(position);
+            }
+            debug!("Recibí el backup inicial de: {}, ahora se que está conectado", msg.restaurant);
+        } else {
+            // Es importante acá no marcarlo como conectado
+            debug!("Recibí el backup inicial del lider anterior, lo guardo por si se reconecta")
         }
 
-        debug!("Recibí el backup inicial de: {}", msg.restaurant);
         self.check_if_leader_has_backup_and_use_it(msg.restaurant);
     }
 }
@@ -1008,7 +1014,7 @@ impl Handler<BackupUpdate> for Restaurant {
                 }
             };
 
-            info!("Me llego un backup update");
+            debug!("Me llego un backup update");
 
             if msg.new_state == OrderState::PreparingOrder {
                 restaurant_order_info
