@@ -21,6 +21,7 @@ use rand::{Rng, rng};
 use std::collections::HashMap;
 use std::collections::hash_map::Entry::Vacant;
 use tokio::time::Duration;
+use common::messages::Stop;
 
 #[derive(Default)]
 pub struct LeaderInfo {
@@ -106,7 +107,7 @@ impl Restaurant {
         }
     }
 
-    fn is_leader(&self) -> bool {
+    pub fn is_leader(&self) -> bool {
         self.leader_identifier == Some(self.actor_identifier)
     }
 
@@ -1169,6 +1170,14 @@ impl Handler<PaymentReleased> for Restaurant {
             "El gateway me liberó {} pesos por la orden de {}",
             msg.amount, msg.customer
         );
+    }
+}
+
+impl Handler<Stop> for Restaurant {
+    type Result = ();
+
+    fn handle(&mut self, msg: Stop, _ctx: &mut Self::Context) -> Self::Result {
+        std::process::exit(0);
     }
 }
 

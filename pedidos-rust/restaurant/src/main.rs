@@ -1,4 +1,5 @@
 mod restaurant;
+mod test;
 
 use common::config::Config;
 use common::logger::init_logger;
