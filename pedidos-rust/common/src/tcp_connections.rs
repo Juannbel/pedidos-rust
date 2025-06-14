@@ -49,10 +49,11 @@ impl Actor for TcpConnections {
 async fn accept_connection(tcp_connections_addr: Addr<TcpConnections>, listener: TcpListener) {
     while let Ok((mut stream, _addr)) = listener.accept().await {
         let mut buf = [0u8; 2];
-        stream
-            .read_exact(&mut buf)
-            .await
-            .expect("Failed to read stream");
+
+        if stream.read_exact(&mut buf).await.is_err() {
+            warn!("Error reading identifier of new connection");
+            continue;
+        }
 
         let actor_identifier = ActorIdentifier::from_bytes(buf);
 

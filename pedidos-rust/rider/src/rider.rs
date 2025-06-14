@@ -1,4 +1,5 @@
 use actix::{Actor, Addr, AsyncContext, Context, Handler, Message};
+use common::common_states::OrderState;
 use common::pedidos_rust_messages::Coordinator;
 use common::{
     actor_identifier::{ActorIdentifier, ActorType},
@@ -209,7 +210,8 @@ impl Handler<ArrivedToTarget> for Rider {
     type Result = ();
     fn handle(&mut self, _msg: ArrivedToTarget, ctx: &mut Context<Self>) -> Self::Result {
         match self.current_state.clone() {
-            RiderState::GoingToPickUpOrder(order) => {
+            RiderState::GoingToPickUpOrder(mut order) => {
+                order.state = OrderState::PickedUpOrder;
                 self.send_message(
                     order.restaurant_identifier,
                     PedidosRustMessage::PickupOrder(PickupOrder {
@@ -221,6 +223,13 @@ impl Handler<ArrivedToTarget> for Rider {
                     "Pedaleando desde {:?} hacia {:?}",
                     self.position, order.customer_position
                 );
+                self.send_message(
+                    order.customer_identifier,
+                    PedidosRustMessage::PickupOrder(PickupOrder {
+                        order: order.clone(),
+                    }),
+                );
+
                 self.current_state = RiderState::DeliveringOrderToDiner(order);
                 self.update_status();
                 ctx.address().do_send(GoToTarget {});

@@ -195,6 +195,12 @@ pub struct RiderConnected {
 
 #[derive(Message, Serialize, Deserialize, Debug, Clone)]
 #[rtype(result = "()")]
+pub struct RiderReconnected {
+    pub order: Order,
+}
+
+#[derive(Message, Serialize, Deserialize, Debug, Clone)]
+#[rtype(result = "()")]
 pub struct InitialBackup {
     pub restaurant: ActorIdentifier,
     pub position: Option<Position>,
@@ -249,6 +255,7 @@ pub enum PedidosRustMessage {
     NewRider(NewRider),
     RiderConnected(RiderConnected),
     RiderStatus(RiderStatus),
+    RiderReconnected(RiderReconnected),
     InitialBackup(InitialBackup),
     BackupUpdate(BackupUpdate),
     PickupOrder(PickupOrder),

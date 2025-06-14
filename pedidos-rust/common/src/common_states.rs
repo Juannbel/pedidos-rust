@@ -30,7 +30,8 @@ impl Display for RiderState {
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub enum OrderState {
-    PendingOrder,
+    PendingPayment,
+    PendingOrderConfirmation,
     PreparingOrder,
     ReadyOrder,
     PickedUpOrder,
@@ -40,6 +41,7 @@ pub enum OrderState {
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub enum CancellationReason {
+    WaitedTooLong,
     PaymentDeclined,
     NoRiderAvailable,
     OutOfStock,

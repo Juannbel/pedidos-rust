@@ -1,7 +1,7 @@
 .PHONY: customer restaurant rider gateway
 
 customer:
-	RUST_LOG=info cargo run --bin customer $(id) config.json
+	INPUT=1 RUST_LOG=info cargo run --bin customer $(id) config.json
 
 restaurant:
 	RUST_LOG=info cargo run --bin restaurant $(id) config.json
