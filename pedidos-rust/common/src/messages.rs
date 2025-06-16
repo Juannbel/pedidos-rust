@@ -51,7 +51,3 @@ pub struct ReceivedMessage {
 pub struct Disconnection {
     pub actor_identifier: ActorIdentifier,
 }
-
-#[derive(Message)]
-#[rtype(result = "()")]
-pub struct Stop {}

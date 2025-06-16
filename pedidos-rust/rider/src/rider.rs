@@ -1,3 +1,4 @@
+use std::{env, io};
 use actix::{Actor, Addr, AsyncContext, Context, Handler, Message};
 use common::common_states::OrderState;
 use common::pedidos_rust_messages::Coordinator;
@@ -82,11 +83,35 @@ impl Rider {
             position: self.position,
         }));
     }
+
+    fn get_accept_from_stdin() -> Option<bool> {
+        let mut input_string = String::new();
+        info!("Desea aceptar esta oferta? y/n");
+        if io::stdin()
+            .read_line(&mut input_string)
+            .is_err() {
+            warn!("Error leyendo stdin, eligiendo aleatoriamente");
+            return None;
+        }
+
+        let accept_input = input_string.trim();
+
+        if accept_input == "y" {
+            Some(true)
+        } else if accept_input == "n" {
+            Some(false)
+        } else {
+            warn!("Entrada invalida, eligiendo aleatoriamente");
+            None
+        }
+    }
 }
 
 impl Actor for Rider {
     type Context = Context<Self>;
 
+    /// Inicia el actor de rider, enviando un mensaje de new rider al primer restaurante al
+    /// que logró conectarse, para ser luego contactado por el lider.
     fn started(&mut self, _ctx: &mut Context<Self>) {
         let new_rider = NewRider {
             rider: self.identifier,
@@ -100,12 +125,15 @@ impl Actor for Rider {
     }
 }
 
+/// El restaurante lider me envia este mensaje aceptandome en la app
+/// Si ya estaba conectado previamente(y me reconecto), me envian la información que tenian sobre mí.
+/// Según el estado que tenga voy a seguir con el pedido o esperar por nuevas ofertas
 impl Handler<RiderConnected> for Rider {
     type Result = ();
     fn handle(&mut self, msg: RiderConnected, ctx: &mut Context<Self>) -> Self::Result {
         info!(
-            "Ahí me aceptó el restaurante, el lider es: {}, y me llega la información que tenían sobre mi",
-            msg.leader
+            "Ahí me aceptó el restaurante, el lider es: {}, y me llega la información que tenían sobre mi. Estoy {} en {:?}",
+            msg.leader, msg.rider_state, msg.position
         );
         self.leader = Some(msg.leader);
         self.current_state = msg.rider_state;
@@ -115,7 +143,8 @@ impl Handler<RiderConnected> for Rider {
         }
     }
 }
-
+/// Un restaurante me envia una oferta para reparto, si estoy libre puedo querer aceptar la misma, entonces en caso de aceptar la oferte le envio mi intención al restaurante.
+/// Luego espero un tiempo en recibir la confirmación del restaurante, si no me llega me libero y sigo esperando otra oferta
 impl Handler<DeliveryOffer> for Rider {
     type Result = ();
     fn handle(&mut self, msg: DeliveryOffer, ctx: &mut Context<Self>) -> Self::Result {
@@ -125,10 +154,20 @@ impl Handler<DeliveryOffer> for Rider {
         );
 
         if self.current_state == RiderState::Free {
-            let mut rng = rand::rng();
-            let accept = rng.random_bool(Self::OFFER_ACCEPTANCE_RATE);
 
-            if accept {
+            let mut rng = rand::rng();
+
+            let ask_for_input = env::var("INPUT").is_ok();
+            let mut accept: Option<bool> = None;
+            if ask_for_input {
+                accept = Self::get_accept_from_stdin()
+            }
+
+            if accept.is_none() {
+                accept = Some(rng.random_bool(Self::OFFER_ACCEPTANCE_RATE));
+            }
+
+            if accept.expect("Setted random if none") {
                 info!("Quiero aceptar esta oferta, voy a esperar la confirmación");
 
                 self.current_state = RiderState::WaitingConfirmation(msg.order.clone());
@@ -164,7 +203,11 @@ struct GoToTarget {}
 #[derive(Message)]
 #[rtype(result = "()")]
 struct ArrivedToTarget {}
-
+/// Este mensaje se recibe desde el mismo repartidor, según el estado actual va a moverse hacia la posición destino, por cada movimiento se avisa mi estado al restaurant líder
+/// Con el estado GoingToPickUpOrder voy a ir hacia el restaurante
+/// Con el estado DeliveringOrderToDiner voy a ir hacia el destino del customer
+/// Si estoy libre voy a volver a mi posición de inicio
+/// Cuando llego al destino me envío un mensaje ArrivedToTarget
 impl Handler<GoToTarget> for Rider {
     type Result = ();
     fn handle(&mut self, _msg: GoToTarget, ctx: &mut Context<Self>) -> Self::Result {
@@ -206,6 +249,10 @@ impl Handler<GoToTarget> for Rider {
     }
 }
 
+/// Se recibe este mensaje desde el mismo repartidor, informando que se llegó al destino.
+/// Según el estado actual se va a notificar a quien corresponda que está en destino.
+/// En GoingToPickUpOrder se envía un mensaje al restaurante y al customer que se retiró el pedido.
+/// En DeliveringOrderToDiner se envía un mensaje al restaurante y al customer que se entregó el pedido, y envío al líder que estoy libre para seguir recibiendo pedidos
 impl Handler<ArrivedToTarget> for Rider {
     type Result = ();
     fn handle(&mut self, _msg: ArrivedToTarget, ctx: &mut Context<Self>) -> Self::Result {
@@ -229,6 +276,17 @@ impl Handler<ArrivedToTarget> for Rider {
                         order: order.clone(),
                     }),
                 );
+
+                if let Some(leader) = self.leader {
+                    if leader != order.restaurant_identifier {
+                        self.send_message(
+                            leader,
+                            PedidosRustMessage::PickupOrder(PickupOrder {
+                                order: order.clone(),
+                            })
+                        );
+                    }
+                }
 
                 self.current_state = RiderState::DeliveringOrderToDiner(order);
                 self.update_status();
@@ -255,9 +313,16 @@ impl Handler<ArrivedToTarget> for Rider {
                     }),
                 );
 
-                self.send_to_leader(PedidosRustMessage::OrderDelivered(OrderDelivered {
-                    order: order.clone(),
-                }));
+                if let Some(leader) = self.leader {
+                    if leader != order.restaurant_identifier {
+                        self.send_message(
+                            leader,
+                            PedidosRustMessage::OrderDelivered(OrderDelivered {
+                                order: order.clone(),
+                            })
+                        );
+                    }
+                }
 
                 self.current_state = RiderState::Free;
                 self.update_status();
@@ -271,6 +336,8 @@ impl Handler<ArrivedToTarget> for Rider {
     }
 }
 
+/// El restaurant me envia una confirmacion de reparto, puede ser que se me asigno o no.
+/// En caso que me la confirmen a mi voy a ir a buscarla, si no me quedo libre esperando por otra oferta
 impl Handler<DeliveryConfirmation> for Rider {
     type Result = ();
 
@@ -297,7 +364,7 @@ impl Handler<DeliveryConfirmation> for Rider {
         }
     }
 }
-
+/// Alguien se desconectó
 impl Handler<Disconnection> for Rider {
     type Result = ();
     fn handle(&mut self, msg: Disconnection, _ctx: &mut Context<Self>) -> Self::Result {
@@ -308,6 +375,7 @@ impl Handler<Disconnection> for Rider {
     }
 }
 
+/// Recibo un mensaje de un nuevo líder elegido, y le aviso de mi estado actual
 impl Handler<Coordinator> for Rider {
     type Result = ();
     fn handle(&mut self, msg: Coordinator, _ctx: &mut Context<Self>) -> Self::Result {

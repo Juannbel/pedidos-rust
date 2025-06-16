@@ -1,5 +1,4 @@
 use actix::{Actor, Addr, AsyncContext, Context, Handler};
-use actix_async_handler::async_handler;
 use common::{
     actor_identifier::{ActorIdentifier, ActorType},
     common_states::{CancellationReason, OrderState, RestaurantOrdersInfo, RiderState},
@@ -21,24 +20,35 @@ use rand::{Rng, rng};
 use std::collections::HashMap;
 use std::collections::hash_map::Entry::Vacant;
 use tokio::time::Duration;
-use common::messages::Stop;
 
+/// Estructura utilizada por el lider para llevar toda la información relevante a este
 #[derive(Default)]
 pub struct LeaderInfo {
+    /// Backups de los restaurantes
     pub restaurants_orders_info: HashMap<ActorIdentifier, RestaurantOrdersInfo>,
-    pub connected_riders: HashMap<ActorIdentifier, (RiderState, Position)>,
+    /// Información de backup y estado de los riders
+    pub riders_info: HashMap<ActorIdentifier, (RiderState, Position)>,
+    /// Hashmap con los restaurantes que están conectados y sus posiciones
     pub connected_restaurants: HashMap<ActorIdentifier, Position>,
+    /// Option con la replica que está utilizando el lider. None si aun no tiene una.
     pub backup_restaurant: Option<ActorIdentifier>,
+    /// True si fue elegido hace muy poco tiempo. En cuyo caso esperará para procesar nuevas conexiones
+    /// porque puede que todavía no le hayan llegado los backups.
     pub recently_elected: bool,
 }
 
+/// Estructura de los restauntes.
 pub(crate) struct Restaurant {
+    /// Identificacion del restaurant
     actor_identifier: ActorIdentifier,
+    /// Direccion del actor restaurant
     my_address: Addr<Restaurant>,
+    /// información acerca de sus propias ordenes en curso
     orders_info: RestaurantOrdersInfo,
+    /// utilizado para la eleccion de lider
     received_ok_from_election: (usize, bool),
+    /// utilizado para saber si estaba conectado antes de una eleccion de lider
     already_connected: bool,
-    // Info about connected restaurants, just for leader restaurant
     position: Position,
     first_restaurant_identifier: Option<ActorIdentifier>,
     connections: Addr<TcpConnections>,
@@ -52,18 +62,21 @@ pub(crate) struct Restaurant {
 }
 
 impl Restaurant {
-    // Tiempo que lleva preparar una orden
+    /// Tiempo que lleva preparar una orden
     const TIME_TO_PREPARE_ORDER: Duration = Duration::from_secs(10);
-    // Los restaurantes disponibles para un customer son los que estén conectados y a menos de esta distancia de él
+    /// Los restaurantes disponibles para un customer son los que estén conectados y a menos de esta distancia de él
     const MAX_DISTANCE_TO_OFFER_RESTAURANT: i32 = 15;
-    // Después de este tiempo si no acepto ningún rider vuelvo a buscar
+    /// Después de este tiempo si no acepto ningún rider vuelvo a buscar
     const TIME_TO_WAIT_FOR_RIDER: Duration = Duration::from_secs(5);
-    // La primera vez que se busque rider se le ofrece a los que estén libres a menos de esta distancia
+    /// La primera vez que se busque rider se le ofrece a los que estén libres a menos de esta distancia
     const MAX_DISTANCE_TO_OFFER_RIDER: i32 = 15;
-    // Si no se encontró y se busca por segunda vez, se le ofrece a los que estén libres a menos de esta distancia
+    /// Si no se encontró y se busca por segunda vez, se le ofrece a los que estén libres a menos de esta distancia
     const MAX_DISTANCE_TO_OFFER_RIDER_ON_RETRY: i32 = 30;
+    /// Probabilidad de que una orden sea cancelada por falta de stock
     const OUT_OF_STOCK_PROBABILITY: f64 = 0.1;
 
+    /// Crea un nuevo actor restaurante dado un id y la configuración del sistema.
+    /// En caso de exito, devuelve la dirección de este, si hay algun error, un string indicandolo.
     pub async fn new(id: usize, config: Config) -> Result<Addr<Restaurant>, String> {
         let actor_identifier = ActorIdentifier::new(id, ActorType::Restaurant);
         let actor_info = config
@@ -96,6 +109,8 @@ impl Restaurant {
         Ok(my_addr)
     }
 
+    /// Envia un mensaje a un actor. En caso de estar dirigido a si mismo, simplemente lo deposita en el buzón.
+    /// Sino, se lo pasa a TcpConnections para que se encargue.
     fn send_message(&self, to_identifier: ActorIdentifier, msg: PedidosRustMessage) {
         if to_identifier == self.actor_identifier {
             self.my_address.do_send(ReceivedMessage { message: msg });
@@ -107,10 +122,14 @@ impl Restaurant {
         }
     }
 
-    pub fn is_leader(&self) -> bool {
+    /// Devuelve true si el restaurante es el lider.
+    fn is_leader(&self) -> bool {
         self.leader_identifier == Some(self.actor_identifier)
     }
 
+    /// Utilizada por el lider, dado un restaurante, se encarga de enviarle la información previa que tenía.
+    /// Si es la primera vez que se conecta, le envía None e inicia a generar un backup vacío.
+    /// En el otro caso, ya estaba conectado por lo que le envía la información de sus ordenes.
     fn check_restaurant_already_connected(&mut self, restaurant_identifier: &ActorIdentifier) {
         if !self.is_leader() {
             return;
@@ -131,6 +150,8 @@ impl Restaurant {
         );
     }
 
+    /// Utilizada por el lider, dado un customer, devuelve un Some(order) si ya tenía alguna orden
+    /// activa en algun restaurante. None en caso contrario.
     fn customer_already_connected(
         &mut self,
         customer_identifier: &ActorIdentifier,
@@ -167,6 +188,10 @@ impl Restaurant {
         None
     }
 
+    /// Utilizada por el lider ante la conexión de un customer/cliente. Se fija si este tiene ya
+    /// alguna orden activa, en cuyo caso le informa de esta.
+    /// Si no tiene ninguna orden activa, le informa que restaurantes conectados son cercanos al mismo para marcarselos
+    /// como disponibles para pedir.
     fn check_customer_has_an_order(
         &mut self,
         customer_identifier: &ActorIdentifier,
@@ -217,6 +242,11 @@ impl Restaurant {
         )
     }
 
+    /// Usada cuando un rider se conecta. Chequea si el rider ya estaba conectado anteriormente.
+    /// Si ya estaba conectado y estaba yendo a buscar una order se le avisa al restaurante que
+    /// este repartidor va a ir a buscar la orden. En este caso se le envia al rider el lider, su ultimo
+    /// estado y su ultima posicion.
+    /// Si no estaba conectado se le envia al rider la info del lider.
     fn check_rider_already_connected(
         &mut self,
         rider_identifier: &ActorIdentifier,
@@ -230,7 +260,7 @@ impl Restaurant {
             .as_mut()
             .expect("Already check that I'm the leader");
 
-        let riders_info = &mut leader_info.connected_riders;
+        let riders_info = &mut leader_info.riders_info;
         riders_info
             .entry(*rider_identifier)
             .or_insert((RiderState::Free, position));
@@ -262,6 +292,7 @@ impl Restaurant {
         );
     }
 
+    /// Utilizada para enviarle a todos los restaurantes que este restaurante es el nuevo lider
     fn broadcast_coordinator(&mut self) {
         let coordinator_msg = PedidosRustMessage::Coordinator(Coordinator {
             new_leader: self.actor_identifier,
@@ -273,6 +304,12 @@ impl Restaurant {
 
         self.connections.do_send(broadcast_msg);
     }
+
+    /// Inicia un proceso de elección en caso de que aún no se haya iniciado.
+    /// Para esto envía un election a todos los restaurantes que tengan un id mayor a este
+    /// Luego espera un cierto tiempo y verifica si recibió algun OK (lo que indica que algun restaurante
+    /// conectado de ID mayor va a seguir la elección).
+    /// En caso de no recibirlo, se proclama como lider.
     fn start_election_if_not_started(&mut self, ctx: &mut Context<Self>) {
         if self.leader_identifier.is_none() {
             // Ya hice esto antes cuando lo pase a none
@@ -332,6 +369,9 @@ impl Restaurant {
         });
     }
 
+    /// Utilizada para actualizar el backup de un restaurante. En caso de no ser el lider, se le
+    /// envía un backup update al lider.
+    /// Si es el lider y tiene alguna replica, le envía a esta la actualización.
     fn update(&self, order: Order, new_state: OrderState) {
         let update = BackupUpdate { new_state, order };
         if !self.is_leader() {
@@ -349,6 +389,9 @@ impl Restaurant {
         }
     }
 
+    /// Utilizada por el lider cuando se conecta un nuevo restaurante o algún restaurante establece contacto
+    /// Revisa si ya tiene una replica, y en caso de no tenerla, selecciona a este restaurante como replica
+    /// enviandole su backup inicial.
     fn check_if_leader_has_backup_and_use_it(&mut self, restaurant: ActorIdentifier) {
         if !self.is_leader() {
             return;
@@ -373,6 +416,10 @@ impl Restaurant {
             }),
         );
     }
+    /// Espera que alguno de los riders confirme el reparto. En el caso de no encontrar, reintenta una
+    /// sola vez, enviandole al lider que vuelva a buscar repartidor para la orden.
+    /// Si al reintentar no encuentra cancela la order.
+    /// En el caso de encuentrar repartidor retorna false.
     fn wait_for_rider_confirmation(
         &mut self,
         _ctx: &mut Context<Self>,
@@ -432,6 +479,10 @@ impl Restaurant {
         false
     }
 
+    /// Envía un mensaje al lider (si es el lider, a si mismo) indicando que busca un rider para la orden.
+    /// Si luego de un tiempo aun no consigió un rider, vuelve a intentar indicando que es un reintento
+    /// De esta forma el lider ampliará el radio de busqueda.
+    /// Si luego de otro tiempo no se encontró un rider, se cancela la orden haciendole un refund al cliente.
     fn search_rider(&self, ctx: &mut Context<Self>, order: Order) {
         let customer = order.customer_identifier;
 
@@ -453,6 +504,8 @@ impl Restaurant {
         }
     }
 
+    /// Revisa entre las ordenes que ya están listas cuales aún no tienen un rider asignado
+    /// Para estas, empieza la busqueda de uno (ver search_rider).
     fn search_rider_for_vacant_orders(&mut self, ctx: &mut Context<Restaurant>) {
         self.orders_info
             .orders_ready_for_pickup
@@ -472,8 +525,21 @@ impl Restaurant {
                 }
             });
     }
+
+
+    /// Elimina la orden de un cliente de una estructura de información de ordenes
+    fn remove_order_from_orders_info(info: &mut RestaurantOrdersInfo, identifier: &ActorIdentifier) {
+        info.orders_in_preparation.remove(identifier);
+        info.orders_ready_for_pickup.remove(identifier);
+        info.picked_up_orders.remove(identifier);
+    }
 }
 
+/// Indica la conexión de un customer/cliente.
+/// Si este restaurante es el lider, revisa si el cliente ya tiene algún pedido hecho sin completar,
+/// en cuyo caso se lo pasa para que lo siga  esperando. Sino, le envía cuales son los restaurantes
+/// cercanos que tiene disponible para pedir.
+/// Si no es el lider, el mensaje es reenviado al lider.
 impl Handler<NewCustomer> for Restaurant {
     type Result = ();
     fn handle(&mut self, msg: NewCustomer, _ctx: &mut Context<Self>) -> Self::Result {
@@ -517,6 +583,11 @@ impl Handler<NewCustomer> for Restaurant {
     }
 }
 
+/// Indica la conexión de un restaurante.
+/// Si este restaurante es el lider, revisa si el restaurante que quiere conectarse ya estuvo conectado antes
+/// en cuyo caso le pasa su backup para que pueda seguir operando. Sino, le avisa que está conectado pero no le envía un backup
+/// por lo que empieza de 0.
+/// Si no es el lider, el mensaje es reenviado al lider.
 impl Handler<NewRestaurant> for Restaurant {
     type Result = ();
     fn handle(&mut self, msg: NewRestaurant, _ctx: &mut Context<Self>) -> Self::Result {
@@ -562,6 +633,10 @@ impl Handler<NewRestaurant> for Restaurant {
     }
 }
 
+///Este mensaje lo eniva un rider cuando quiere conectarse al sistema.
+/// Si es el restaurante lider chequea si el rider ya estaba conectado antes(y tenia ordenes en curso).
+/// Si no es el lider se lo envía a él para que lo pueda procesar. En el caso de que no haya lider encolo
+/// el mensaje para que caundo haya un lider le llegue este mensaje.
 impl Handler<NewRider> for Restaurant {
     type Result = ();
     fn handle(&mut self, msg: NewRider, _ctx: &mut Context<Self>) -> Self::Result {
@@ -597,7 +672,8 @@ impl Handler<NewRider> for Restaurant {
         }
     }
 }
-
+/// El lider me envia este mensaje aceptandome en la app
+/// Puedo haberme reconectado, en ese caso recibo la informacion de mis pedidos pendientes y sigo con la preparacion de estos
 impl Handler<RestaurantConnected> for Restaurant {
     type Result = ();
     fn handle(&mut self, msg: RestaurantConnected, ctx: &mut Context<Self>) -> Self::Result {
@@ -629,6 +705,8 @@ impl Handler<RestaurantConnected> for Restaurant {
     }
 }
 
+/// Recibo un mensaje de un comensal con su pedido
+/// Si tengo stock de productos voy a preparar el pedido, si no es cancelado
 impl Handler<Order> for Restaurant {
     type Result = ();
     fn handle(&mut self, msg: Order, ctx: &mut Context<Self>) -> Self::Result {
@@ -640,7 +718,7 @@ impl Handler<Order> for Restaurant {
         let mut rng = rng();
         let out_of_stock = rng.random_bool(Self::OUT_OF_STOCK_PROBABILITY);
         if out_of_stock {
-            info!("No me queda stock para prepararle, lea aviso que lo cancelo");
+            info!("No me queda stock para prepararle, le aviso que lo cancelo");
             self.send_message(
                 msg.customer_identifier,
                 PedidosRustMessage::OrderCancelled(OrderCancelled {
@@ -660,9 +738,12 @@ impl Handler<Order> for Restaurant {
     }
 }
 
-#[async_handler]
+/// Este mensaje es enviado por el restaurante a si mismo cuando acepta una orden
+/// Pone la orden en preparación y programa un mensaje para avisarse que está lista en un cierto
+/// tiempo. Informa al lider que está empezando a preparar la orden.
 impl Handler<OrderInPreparation> for Restaurant {
     type Result = ();
+
     fn handle(&mut self, msg: OrderInPreparation, _ctx: &mut Context<Self>) -> Self::Result {
         info!(
             "Empezando la preparación del pedido de: {}",
@@ -691,6 +772,9 @@ impl Handler<OrderInPreparation> for Restaurant {
     }
 }
 
+/// Este mensaje es enviado por el restaurante a sí mismo cuando una orden termina de ser preparada
+/// Se informa del avance al lider (o a la replica, en caso de que sea el lider), y se le avisa
+/// al lider que necesita un repartidor para enviar la orden.
 impl Handler<OrderReady> for Restaurant {
     type Result = ();
     fn handle(&mut self, msg: OrderReady, ctx: &mut Self::Context) -> Self::Result {
@@ -733,8 +817,8 @@ impl Handler<OrderReady> for Restaurant {
     }
 }
 
-// El lider me avisa que un rider asignado a una de mis ordenes se reconectó
-// De esta forma no necesito buscar uno nuevo
+/// El lider me avisa que un rider asignado a una de mis ordenes se reconectó
+/// De esta forma no necesito buscar uno nuevo cuando se cumpla el timeout de desconexión
 impl Handler<RiderReconnected> for Restaurant {
     type Result = ();
 
@@ -750,6 +834,9 @@ impl Handler<RiderReconnected> for Restaurant {
     }
 }
 
+/// Mensaje recibido por el lider para indicarle que se necesita un repartidor para una orden.
+/// Busca entre los riders cercanos en un cierto radio que estén libres y les envía una oferta
+/// de trabajo. Si es un reintento de busqueda, el radio se amplía un poco.
 impl Handler<SearchRider> for Restaurant {
     type Result = ();
     fn handle(&mut self, msg: SearchRider, _ctx: &mut Context<Self>) -> Self::Result {
@@ -775,7 +862,7 @@ impl Handler<SearchRider> for Restaurant {
             Self::MAX_DISTANCE_TO_OFFER_RIDER_ON_RETRY
         };
 
-        for (rider, state_and_position) in leader_info.connected_riders.clone() {
+        for (rider, state_and_position) in leader_info.riders_info.clone() {
             if state_and_position.0 == RiderState::Free {
                 debug!("{} esta libre", rider);
                 let position = state_and_position.1;
@@ -800,6 +887,12 @@ impl Handler<SearchRider> for Restaurant {
     }
 }
 
+/// Mensaje recibido por un restaurante que le había pedido al lider que busque un rider.
+/// Este le informa que el rider (msg.rider) quiere hacer el delivery de la orden.
+/// En caso de ser el primero en aceptarla, se lo asigna y se le envía una confirmación con su
+/// identificador para avisarle que ganó la oferta.
+/// En caso de no ser el primero en aceptarla, se le envía una confirmación con el identificador
+/// del primero que la aceptó, para que sepa que el no es el asignado y pueda volver a estar libre
 impl Handler<AcceptDelivery> for Restaurant {
     type Result = ();
     fn handle(&mut self, msg: AcceptDelivery, _ctx: &mut Context<Self>) -> Self::Result {
@@ -847,28 +940,47 @@ impl Handler<AcceptDelivery> for Restaurant {
     }
 }
 
-// Enviado por el rider para informar que retira la orden
+/// Enviado por el rider para informar que retira la orden. Si es el restaurante de la orden
+/// actualiza su información. El rider también informa de esto al lider por lo que no se hace
+/// un backup update.
+/// En caso de ser el lider, si la orden es de el, actualiza su información interna e informa
+/// a la replica. Si no es una orden de el, actualiza el backup que tiene.
 impl Handler<PickupOrder> for Restaurant {
     type Result = ();
     fn handle(&mut self, msg: PickupOrder, _ctx: &mut Context<Self>) -> Self::Result {
-        info!("Ahi se lleva la orden de {}", msg.order.customer_identifier);
+        if msg.order.restaurant_identifier == self.actor_identifier {
+            info!("Ahi se lleva la orden de {}", msg.order.customer_identifier);
 
-        self.orders_info
-            .orders_ready_for_pickup
-            .remove(&msg.order.customer_identifier);
-        self.orders_info
-            .picked_up_orders
-            .insert(msg.order.customer_identifier, msg.order.clone());
-        self.update(msg.order, OrderState::PickedUpOrder);
+            self.orders_info
+                .orders_ready_for_pickup
+                .remove(&msg.order.customer_identifier);
+            self.orders_info
+                .picked_up_orders
+                .insert(msg.order.customer_identifier, msg.order.clone());
+        }
+
+        if self.is_leader() {
+            if msg.order.restaurant_identifier == self.actor_identifier {
+                // El update para la replica
+                self.update(msg.order, OrderState::PickedUpOrder);
+            } else {
+                let leader_info = self.leader_info.as_mut().expect("I'm leader");
+                if let Some(orders) = leader_info.restaurants_orders_info.get_mut(&msg.order.restaurant_identifier) {
+                    orders.orders_ready_for_pickup.remove(&msg.order.customer_identifier);
+                    self.orders_info.picked_up_orders.insert(msg.order.customer_identifier, msg.order.clone());
+                }
+            }
+        }
+
     }
 }
 
-fn remove_order_from_orders_info(info: &mut RestaurantOrdersInfo, identifier: &ActorIdentifier) {
-    info.orders_in_preparation.remove(identifier);
-    info.orders_ready_for_pickup.remove(identifier);
-    info.picked_up_orders.remove(identifier);
-}
 
+/// Este mensaje es enviado por el customer solicitando cancelar el pedido. Si le llega al restaurante
+/// asociada al pedido, elimina este de su lista de pedidos.
+/// Si le llega al lider, remueve el pedido de la información de lider, le avisa al restaurante involucrado
+/// y le solicita al gateway que le devuelva el pago. Si el rastaurante involucrado es el lider, le envia
+/// esta actualización a la replica.
 impl Handler<CancelOrder> for Restaurant {
     type Result = ();
     fn handle(&mut self, msg: CancelOrder, _ctx: &mut Context<Self>) -> Self::Result {
@@ -877,7 +989,13 @@ impl Handler<CancelOrder> for Restaurant {
             msg.order.customer_identifier, msg.reason
         );
         if !self.is_leader() {
-            remove_order_from_orders_info(&mut self.orders_info, &msg.order.customer_identifier);
+            Self::remove_order_from_orders_info(&mut self.orders_info, &msg.order.customer_identifier);
+            return;
+        }
+
+        if self.leader_info.as_ref().expect("I'm leader").recently_elected {
+            debug!("Recíen fui elegido, espero antes de procesar esto para asegurarme de tenerlo en el backup");
+            self.pending_msg_to_leader.push(PedidosRustMessage::CancelOrder(msg));
             return;
         }
 
@@ -894,11 +1012,11 @@ impl Handler<CancelOrder> for Restaurant {
             debug!(
                 "Era mia, asi que simplemente la elimino de mis ordenes y le aviso a mi replica"
             );
-            remove_order_from_orders_info(&mut self.orders_info, &msg.order.customer_identifier);
+            Self::remove_order_from_orders_info(&mut self.orders_info, &msg.order.customer_identifier);
             self.update(msg.order, OrderState::Canceled);
         } else {
             if let Some(res_orders) = orders_info {
-                remove_order_from_orders_info(res_orders, &msg.order.customer_identifier);
+                Self::remove_order_from_orders_info(res_orders, &msg.order.customer_identifier);
             }
 
             debug!(
@@ -918,6 +1036,7 @@ impl Handler<CancelOrder> for Restaurant {
     }
 }
 
+/// Este mensaje es enviado por el rider para el lider para actualizar su estado y posicion.
 impl Handler<RiderStatus> for Restaurant {
     type Result = ();
     fn handle(&mut self, msg: RiderStatus, _ctx: &mut Context<Self>) -> Self::Result {
@@ -931,39 +1050,58 @@ impl Handler<RiderStatus> for Restaurant {
                 .as_mut()
                 .expect("Already check that I'm the leader");
             leader_info
-                .connected_riders
+                .riders_info
                 .insert(msg.rider, (msg.state, msg.position));
         }
     }
 }
 
+/// Enviado por el rider al restaurante del pedido y restaurante lider, para informar que
+/// la orden fue entregada al cliente.
+/// Si la recibe el restaurante le pide al gateway que libere el pago.
+/// Si la recibe el restaurante involucrado lo elimina de sus ordenes y en el caso de que no haya lider
+/// se encarga de enviarle al gateway que libere el pago. Si es el lider le envia esta actualizacion a la replica.
 impl Handler<OrderDelivered> for Restaurant {
     type Result = ();
     fn handle(&mut self, msg: OrderDelivered, _ctx: &mut Context<Self>) -> Self::Result {
-        self.orders_info
-            .picked_up_orders
-            .remove(&msg.order.customer_identifier);
-
-        self.orders_info
-            .orders_ready_for_pickup
-            .remove(&msg.order.customer_identifier);
+        Self::remove_order_from_orders_info(&mut self.orders_info, &msg.order.customer_identifier);
 
         info!(
             "La orden de {} llegó correctamente, pido que me liberen el pago",
             msg.order.customer_identifier
         );
 
-        self.send_message(
-            self.gateway,
-            PedidosRustMessage::ReleasePayment(ReleasePayment {
-                customer: msg.order.customer_identifier,
-            }),
-        );
+        if self.is_leader() {
+            self.send_message(
+                self.gateway,
+                PedidosRustMessage::ReleasePayment(ReleasePayment {
+                    customer: msg.order.customer_identifier,
+                }),
+            );
 
-        self.update(msg.order, OrderState::Deleted);
+            if self.actor_identifier == msg.order.restaurant_identifier {
+                // Le aviso a la replica
+                self.update(msg.order, OrderState::Deleted);
+            }
+        } else {
+            if self.leader_info.is_none() {
+                self.send_message(
+                    self.gateway,
+                    PedidosRustMessage::ReleasePayment(ReleasePayment {
+                        customer: msg.order.customer_identifier,
+                    }),
+                );
+            }
+        }
     }
 }
 
+/// Enviado por cada ente a la hora de desconectarse de la app.
+/// Si se desconecta el lider, comienzo una nueva eleccion de lider,
+/// Si soy el lider chequeo si se desconcectó mi restuarante replica. En este caso, elijo un nuevo
+/// restaurante como replica.
+/// Si se desconectó un rider, en el caso de que este yendo a buscar un pedido se lo des-asigna de tal
+/// y espero a que se reconecte un tiempo desterminado. Si no se reconectó se busca otro rider para la orden.
 impl Handler<Disconnection> for Restaurant {
     type Result = ();
     fn handle(&mut self, msg: Disconnection, ctx: &mut Context<Self>) -> Self::Result {
@@ -1044,6 +1182,9 @@ impl Handler<Disconnection> for Restaurant {
     }
 }
 
+/// Lo reciben los restaurantes cuando un restaurante se proclama como lider
+/// Al recibirlo le envían su backup inicial y los mensajes que tenían pendientes como nuevas conexiones
+/// Además, buscan los riders para las ordenes que no lo tienen, pues cuando se lo necesitó no había lider
 impl Handler<Coordinator> for Restaurant {
     type Result = ();
     fn handle(&mut self, msg: Coordinator, ctx: &mut Context<Self>) -> Self::Result {
@@ -1082,7 +1223,7 @@ impl Handler<Coordinator> for Restaurant {
         ctx.run_later(Duration::from_secs(2), move |restaurant, ctx| {
             // Esto se hace porque el líder necesita tener información de los backups iniciales antes de empezar a aceptar nuevas conexiones
             // Con este tiempo debería ser suficiente para que reciba todos los backups
-            info!("Ahora que el líder esta mas tranquilo, le mando unos mensajes que habían quedado pendientes");
+            debug!("Ahora que el líder esta mas tranquilo, le mando unos mensajes que habían quedado pendientes");
             if let Some(leader) = restaurant.leader_identifier {
                 if leader != msg.new_leader {
                     return;
@@ -1096,6 +1237,8 @@ impl Handler<Coordinator> for Restaurant {
     }
 }
 
+/// Mensaje de OK enviado por un restaurant al que le enviamos un election y tiene un id mayor
+/// indicandonos que el va a seguir con la eleccion.
 impl Handler<OkElection> for Restaurant {
     type Result = ();
     fn handle(&mut self, _msg: OkElection, _ctx: &mut Context<Self>) -> Self::Result {
@@ -1105,6 +1248,10 @@ impl Handler<OkElection> for Restaurant {
     }
 }
 
+/// Mensaje enviado por un restaurante con ID menor para iniciar una elección. Si este restaurante
+/// ya está conectado al sistema, le responde con un OK para indicarle que continúa con la elección.
+/// Si hasta ahora no sabía que el lider se había caido, enviará todos los elections correspondientes
+/// Si ya lo había hecho, no hace falta repetirlo.
 impl Handler<Election> for Restaurant {
     type Result = ();
     fn handle(&mut self, msg: Election, ctx: &mut Context<Self>) -> Self::Result {
@@ -1125,6 +1272,12 @@ impl Handler<Election> for Restaurant {
     }
 }
 
+/// Mensaje enviado para iniciar un backup. Cuando finaliza una elección y se informa del nuevo
+/// lider, todos los restaurantes se lo envían a este para que pueda partir de esa base para los siguientes updates.
+/// Si contiene la posición del restaurante, nos indica también que está abierto y se marca como conectado para
+/// darlo como opcion a los clientes, sino, es la replica del lider anterior dandonos su información pero no lo marcamos
+/// como conectado.
+/// Tambien será recibido por un restaurante no lider cuando sea elegido como la replica del lider.
 impl Handler<InitialBackup> for Restaurant {
     type Result = ();
     fn handle(&mut self, msg: InitialBackup, _ctx: &mut Context<Self>) -> Self::Result {
@@ -1162,6 +1315,7 @@ impl Handler<InitialBackup> for Restaurant {
     }
 }
 
+/// Mensaje enviado por el gateway para informarnos que un pago fue liberado.
 impl Handler<PaymentReleased> for Restaurant {
     type Result = ();
 
@@ -1173,18 +1327,14 @@ impl Handler<PaymentReleased> for Restaurant {
     }
 }
 
-impl Handler<Stop> for Restaurant {
-    type Result = ();
-
-    fn handle(&mut self, msg: Stop, _ctx: &mut Self::Context) -> Self::Result {
-        std::process::exit(0);
-    }
-}
-
+/// Mensaje enviado por algun restaurante para que hagamos un update de su backup.
+/// Si es el lider, actualiza dentro del backup de todos los restaurantes que tiene.
+/// Si es la replica, actualiza dentro del backup del lider que tiene.
 impl Handler<BackupUpdate> for Restaurant {
     type Result = ();
 
     fn handle(&mut self, msg: BackupUpdate, _ctx: &mut Self::Context) -> Self::Result {
+        let mut deasigned_rider : Option<ActorIdentifier> = None;
         if self.is_leader() || self.backup_info.is_some() {
             let restaurant_order_info = match self.is_leader() {
                 true => self
@@ -1213,9 +1363,18 @@ impl Handler<BackupUpdate> for Restaurant {
                 restaurant_order_info
                     .orders_in_preparation
                     .remove(&msg.order.customer_identifier);
-                restaurant_order_info
-                    .orders_ready_for_pickup
-                    .insert(msg.order.customer_identifier, msg.order);
+
+                if let Some(order) = restaurant_order_info.orders_ready_for_pickup.get_mut(&msg.order.customer_identifier) {
+                    // Hay una actualización del rider, no un cambio de estado
+                    if msg.order.assigned_rider.is_none() {
+                        deasigned_rider = order.assigned_rider;
+                    }
+                } else {
+                    restaurant_order_info
+                        .orders_ready_for_pickup
+                        .insert(msg.order.customer_identifier, msg.order);
+                }
+
             } else if msg.new_state == OrderState::PickedUpOrder {
                 restaurant_order_info
                     .orders_in_preparation
@@ -1228,15 +1387,27 @@ impl Handler<BackupUpdate> for Restaurant {
                     .insert(msg.order.customer_identifier, msg.order);
             } else if msg.new_state == OrderState::Canceled || msg.new_state == OrderState::Deleted
             {
-                remove_order_from_orders_info(
+                Self::remove_order_from_orders_info(
                     restaurant_order_info,
                     &msg.order.customer_identifier,
                 );
             }
         }
+
+        if self.is_leader() {
+            if let Some(deasigned) = deasigned_rider {
+                if let Some(rider) = self.leader_info.as_mut().expect("I'm leader").riders_info.get_mut(&deasigned) {
+                    rider.0 = RiderState::Free;
+                }
+            }
+        }
+
+
     }
 }
 
+/// Mensaje enviado por algún TcpSender para avisarnos que nos llego un mensaje o porque sucedio algun otro evento (como conexión o desconexión)
+/// Dentro contiene el mensaje
 impl Handler<ReceivedMessage> for Restaurant {
     type Result = ();
     fn handle(&mut self, msg: ReceivedMessage, ctx: &mut Context<Self>) -> Self::Result {
@@ -1284,6 +1455,9 @@ impl Handler<ReceivedMessage> for Restaurant {
 impl Actor for Restaurant {
     type Context = Context<Self>;
 
+    /// Inicia el actor restaurante, en caso de que haya logrado contactar a algun restaurante al inicio
+    /// le envía el mensaje NewRestaurant para que se le informe luego su información y quien es el lider
+    /// Sino, es que no hay otros restaurantes por lo que se proclama lider y empieza a operar.
     fn started(&mut self, _ctx: &mut Self::Context) {
         if let Some(first_restaurant_identifier) = self.first_restaurant_identifier {
             let new_restaurant = NewRestaurant {

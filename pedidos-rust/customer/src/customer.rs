@@ -17,17 +17,30 @@ use std::time::Duration;
 use std::{env, io};
 
 pub(crate) struct Customer {
+    /// Identificador del customer
     identifier: ActorIdentifier,
+    /// Identificador del primer restaurante al que se pudo conectar
     first_restaurant_identifier: ActorIdentifier,
+    /// Direccion del actor de TcpConnections encargado de manejar la comunicación
     connections: Addr<TcpConnections>,
+    /// Posición del customer
     position: Position,
+    /// Lider actual, None si no hay lider.
     leader: Option<ActorIdentifier>,
+    /// Orden actual del customer, None si todavía no tiene ninguna
     order: Option<Order>,
+    /// Mensajes pendientes de envío al lider, para cuando no hay uno.
     pending_messages_to_leader: Vec<PedidosRustMessage>,
 }
 
 impl Customer {
+    /// Maximo tiempo que espera un customer sin recibir actualizaciones antes de cancelar la orden
     const MAX_TIME_TO_WAIT_FOR_UPDATE: Duration = Duration::from_secs(30);
+
+    /// Dado un id y una configuración crea e inicia un actor de customer.
+    /// Verifica que haya algun restaurante conectado y que el id no haya sido utilizado ya.
+    /// Si pasa alguna de esas cosas, devuelve un error sin haber iniciado el actor
+    /// Sino, devuelve la dirección del actor.
     pub async fn new(id: usize, config: Config) -> Result<Addr<Customer>, String> {
         let identifier = ActorIdentifier::new(id, ActorType::Customer);
         let actor_info = config
@@ -59,6 +72,7 @@ impl Customer {
         Ok(my_addr)
     }
 
+    /// Utilizada para enviarle un mensaje a otro actor, se lo encarga a tcp connections.
     fn send_message(&mut self, to_actor: ActorIdentifier, msg: PedidosRustMessage) {
         self.connections.do_send(SendMessageToActor {
             actor_identifier: to_actor,
@@ -66,6 +80,7 @@ impl Customer {
         })
     }
 
+    /// Utilizada para enviar un mensaje al lider, de no haber uno, lo encola para enviarlo cuando haya.
     fn send_to_leader(&mut self, msg: PedidosRustMessage) {
         if let Some(leader) = self.leader {
             self.send_message(leader, msg);
@@ -74,6 +89,8 @@ impl Customer {
         }
     }
 
+    /// Utilizada para verificar que luego de un tiempo la orden avance, si no lo hace
+    /// cancela la orden por estar cansado de esperar, informando al lider. Y queda esperando un refund.
     fn wait_for_update(ctx: &mut Context<Customer>, state: OrderState) {
         ctx.run_later(Self::MAX_TIME_TO_WAIT_FOR_UPDATE, move |customer, _| {
             if let Some(order) = &customer.order {
@@ -90,7 +107,9 @@ impl Customer {
         });
     }
 
-    fn restaurant_to_order(
+    /// Elige un restaurante donde pedir dentro de los disponibles. Puede hacerlo a través de un input
+    /// O de forma aleatoria en caso de ser indicado a través de una variable de entorno (INPUT)
+    fn choose_restaurant_to_order(
         msg: &AvailableRestaurants,
     ) -> (ThreadRng, &(ActorIdentifier, Position)) {
         info!("Podría pedir en cualquiera de estos restaurantes:",);
@@ -138,6 +157,8 @@ impl Customer {
 impl Actor for Customer {
     type Context = Context<Self>;
 
+    /// Inicia el actor de customer, enviando un mensaje de new customer al primer restaurante al
+    /// que logró conectarse, para ser luego contactado por el lider.
     fn started(&mut self, _ctx: &mut Context<Self>) {
         let new_customer = NewCustomer {
             identifier: self.identifier,
@@ -151,6 +172,9 @@ impl Actor for Customer {
     }
 }
 
+/// Este mensaje es enviado por el restaurante líder con los restaurantes disponibles.
+/// Si hay restaurantes disponibles, selecciona uno, crea una orden y solicita autorización de pago al Gateway.
+/// Si no hay restaurantes, se va.
 impl Handler<AvailableRestaurants> for Customer {
     type Result = ();
     fn handle(&mut self, msg: AvailableRestaurants, _ctx: &mut Context<Self>) -> Self::Result {
@@ -164,7 +188,7 @@ impl Handler<AvailableRestaurants> for Customer {
             std::process::exit(0);
         }
 
-        let (mut rng, selected_restaurant) = Self::restaurant_to_order(&msg);
+        let (mut rng, selected_restaurant) = Self::choose_restaurant_to_order(&msg);
 
         let amount: usize = rng.random_range(5000..50000);
         info!(
@@ -197,6 +221,9 @@ impl Handler<AvailableRestaurants> for Customer {
     }
 }
 
+/// Este mensaje es enviado por el restautante lider en el caso de que me estoy reconectando y recibo información de mi orden previa.
+/// Actualizo el estado interno con la orden y el nuevo líder.
+/// Luego, espero un tiempo para verificar si la orden progresa, si no me voy.
 impl Handler<CustomerConnected> for Customer {
     type Result = ();
     fn handle(&mut self, msg: CustomerConnected, ctx: &mut Context<Self>) -> Self::Result {
@@ -212,6 +239,9 @@ impl Handler<CustomerConnected> for Customer {
     }
 }
 
+/// Enviado por cada ente a la hora de desconectarse de la app.
+/// Si el que se desconectó era el restaurant donde había realizado mi pedido,
+/// le voy a avisar al líder que cancelo la orden y voy a esperar una devolución del pago.
 impl Handler<Disconnection> for Customer {
     type Result = ();
     fn handle(&mut self, msg: Disconnection, _ctx: &mut Context<Self>) -> Self::Result {
@@ -238,6 +268,10 @@ impl Handler<Disconnection> for Customer {
     }
 }
 
+
+/// Este mensaje es enviado por el restaurant donde realice el pedido y me envía que ya está preparando mi orden
+/// Voy a actualizar mi estado interno y luego voy a esperar un tiempo,
+/// si no se actualizó el estado del pedido, lo voy a cancelar y a esperar una devolución del pago
 impl Handler<OrderInPreparation> for Customer {
     type Result = ();
     fn handle(&mut self, _msg: OrderInPreparation, ctx: &mut Context<Self>) -> Self::Result {
@@ -250,6 +284,9 @@ impl Handler<OrderInPreparation> for Customer {
     }
 }
 
+/// Este mensaje es enviado por el restaurante y me informa que la orden está lista para ser retirada.
+/// Actualiza el estado de la orden y luego voy a esperar un tiempo,
+/// si no se actualizó el estado del pedido, lo voy a cancelar y a esperar una devolución del pago
 impl Handler<OrderReady> for Customer {
     type Result = ();
     fn handle(&mut self, _msg: OrderReady, ctx: &mut Context<Self>) -> Self::Result {
@@ -260,7 +297,8 @@ impl Handler<OrderReady> for Customer {
         }
     }
 }
-
+/// Me informan que la orden fue cancelada, detallando el motivo.
+/// Actualiza el estado de la orden a cancelada y voy a esperar por la devolución del pago.
 impl Handler<OrderCancelled> for Customer {
     type Result = ();
     fn handle(&mut self, msg: OrderCancelled, _ctx: &mut Context<Self>) -> Self::Result {
@@ -274,6 +312,9 @@ impl Handler<OrderCancelled> for Customer {
     }
 }
 
+/// Este mensaje es enviado por el repatidor y me informa que la orden fue retirada.
+/// Actualizo el estado de la orden a retirada y me guardo el repartidor asignado.
+/// Luego voy a esperar un tiempo, si no se actualizó el estado del pedido, lo voy a cancelar y a esperar una devolución del pago
 impl Handler<PickupOrder> for Customer {
     type Result = ();
     fn handle(&mut self, msg: PickupOrder, ctx: &mut Context<Self>) -> Self::Result {
@@ -285,18 +326,22 @@ impl Handler<PickupOrder> for Customer {
     }
 }
 
+/// Este mensaje es enviado por el nuevo líder y me envía este mensaje.
+/// Me guardo su dirección y se reenvían todos los mensajes pendientes que no pudieron enviarse por falta de líder en su momento.
 impl Handler<Coordinator> for Customer {
     type Result = ();
     fn handle(&mut self, msg: Coordinator, _ctx: &mut Context<Self>) -> Self::Result {
         info!("{} es el nuevo líder", msg.new_leader);
         self.leader = Some(msg.new_leader);
+
         for message in self.pending_messages_to_leader.clone() {
             self.send_message(msg.new_leader, message);
         }
         self.pending_messages_to_leader.clear();
     }
 }
-
+/// Este mensaje es enviado por el gateway indicando que se realizó la devolución del pago.
+/// Recibo la devolucion y me desconecto.
 impl Handler<PaymentRefunded> for Customer {
     type Result = ();
     fn handle(&mut self, _msg: PaymentRefunded, _ctx: &mut Context<Self>) -> Self::Result {
@@ -305,6 +350,8 @@ impl Handler<PaymentRefunded> for Customer {
     }
 }
 
+/// Este mensaje es enviado por el repartidor y me informa que la orden fue entregada exitosamente.
+/// Recibo el pedido y me desconecto.
 impl Handler<OrderDelivered> for Customer {
     type Result = ();
     fn handle(&mut self, _msg: OrderDelivered, _ctx: &mut Context<Self>) -> Self::Result {
@@ -312,7 +359,9 @@ impl Handler<OrderDelivered> for Customer {
         std::process::exit(0);
     }
 }
-
+/// El gateway me informa el resultado de la autorización de pago.
+/// Si fue exitosa, envía la orden al restaurante para que se confirme.
+/// Si falló, me desconecto con un mensaje de error.
 impl Handler<PaymentAuthorizationResponse> for Customer {
     type Result = ();
     fn handle(
@@ -350,7 +399,8 @@ impl Handler<PaymentAuthorizationResponse> for Customer {
         }
     }
 }
-
+/// Mensaje enviado por algún TcpSender para avisarnos que nos llego un mensaje o porque sucedio algun otro evento (como conexión o desconexión)
+/// Dentro contiene el mensaje
 impl Handler<ReceivedMessage> for Customer {
     type Result = ();
     fn handle(&mut self, msg: ReceivedMessage, ctx: &mut Context<Self>) -> Self::Result {

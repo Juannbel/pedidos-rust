@@ -79,10 +79,10 @@ impl Handler<TcpMessage> for TcpSender {
         );
 
         let ret_write = async move {
-            write
-                .write_all(format!("{}\n", msg.message).as_bytes())
-                .await
-                .expect("Should have sent");
+            if write.write_all(format!("{}\n", msg.message).as_bytes()).await.is_err() {
+                debug!("Error sending message");
+            }
+
             write
         }
         .await;
@@ -90,3 +90,5 @@ impl Handler<TcpMessage> for TcpSender {
         self.write = Some(ret_write);
     }
 }
+
+
