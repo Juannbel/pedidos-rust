@@ -14,9 +14,9 @@ use std::collections::HashMap;
 use std::{env, io};
 
 struct Payment {
-    /// Monto del pedido a relizar
+    /// Monto del pedido a realizar
     amount: usize,
-    /// Identificador del customer a relizar el pedido
+    /// Identificador del customer a realizar el pedido
     customer: ActorIdentifier,
     /// Identificador del restaurant
     restaurant: ActorIdentifier,

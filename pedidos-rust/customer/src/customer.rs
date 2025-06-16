@@ -126,31 +126,36 @@ impl Customer {
         let ask_for_input = env::var("INPUT").is_ok();
         let mut index: Option<usize> = None;
         if ask_for_input {
-            let mut input_string = String::new();
-            info!("Seleccione algun restaurante (ingresar indice):");
-            io::stdin()
-                .read_line(&mut input_string)
-                .expect("Error al leer la entrada");
-
-            let chosen: Result<usize, _> = input_string.trim().parse();
-
-            if let Ok(chosen_index) = chosen {
-                if chosen_index < msg.restaurants.len() {
-                    index = Some(chosen_index);
-                }
-            }
-
-            if index.is_none() {
-                warn!("Opcion invalida, eligiendo aleatoriamente");
-            }
+            index = Self::get_index_from_stdin(msg.restaurants.len());
         }
 
         if index.is_none() {
             index = Some(rng.random_range(0..msg.restaurants.len()));
         }
 
-        let selected_restaurant = &msg.restaurants[index.expect("Checked for some")];
+        let selected_restaurant = &msg.restaurants[index.expect("Setted if None")];
         (rng, selected_restaurant)
+    }
+
+    fn get_index_from_stdin(limit: usize) -> Option<usize> {
+        let mut input_string = String::new();
+        info!("Seleccione algun restaurante (ingresar indice):");
+        if io::stdin().read_line(&mut input_string).is_err() {
+            warn!("Error al leer la entrada, eligiendo random");
+            return None
+        }
+
+        let chosen: Result<usize, _> = input_string.trim().parse();
+
+        if let Ok(chosen_index) = chosen {
+            if chosen_index < limit {
+                return Some(chosen_index)
+            }
+        }
+
+        warn!("Opcion invalida, eligiendo aleatoriamente");
+        None
+
     }
 }
 

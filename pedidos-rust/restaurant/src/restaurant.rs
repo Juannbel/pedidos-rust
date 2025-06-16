@@ -1083,16 +1083,14 @@ impl Handler<OrderDelivered> for Restaurant {
                 // Le aviso a la replica
                 self.update(msg.order, OrderState::Deleted);
             }
-        } else {
-            if self.leader_info.is_none() {
-                self.send_message(
-                    self.gateway,
-                    PedidosRustMessage::ReleasePayment(ReleasePayment {
-                        customer: msg.order.customer_identifier,
-                    }),
-                );
-            }
-        }
+        } else if self.leader_info.is_none() {
+            self.send_message(
+                self.gateway,
+                PedidosRustMessage::ReleasePayment(ReleasePayment {
+                    customer: msg.order.customer_identifier,
+                }),
+            );
+        };
     }
 }
 

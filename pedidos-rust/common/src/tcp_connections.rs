@@ -16,17 +16,25 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_stream::wrappers::LinesStream;
 
 pub struct TcpConnections {
+    /// Identificador del actor principal
     actor_identifier: ActorIdentifier,
-    config: Config,
-    first_stream: Option<(ActorIdentifier, TcpStream)>,
-    listener: Option<TcpListener>,
+    /// Dirección del actor principal
     actor_addr: Option<Recipient<ReceivedMessage>>,
+    /// Configuración que contiene las direcciones de los demas actores en la red
+    config: Config,
+    /// Primer actor y stream con el que se logró establecer conexion (si habia alguno conectado), o None
+    first_stream: Option<(ActorIdentifier, TcpStream)>,
+    /// Socket listener creado ya bindeado en el addr correspondiente por configuración
+    listener: Option<TcpListener>,
+    /// Hashmap con los senders para las distintas conexiones activas
     senders: HashMap<ActorIdentifier, Addr<TcpSender>>,
 }
 
 impl Actor for TcpConnections {
     type Context = Context<Self>;
-
+    /// Método llamado automáticamente al iniciar el actor TcpConnections.
+    /// Si existe una conexión previa almacenada en first_stream, la procesa.
+    /// Toma el TcpListener configurado previamente y comienza a aceptar conexiones entrantes de forma asincrónica.
     fn started(&mut self, ctx: &mut Context<Self>) {
         let tcp_connections_addr = ctx.address().clone();
 
@@ -46,6 +54,9 @@ impl Actor for TcpConnections {
     }
 }
 
+/// Acepta conexiones entrantes del TcpListener.
+/// Cada vez que una conexión se acepta, lee los primeros dos bytes para obtener el identificador del actor remoto.
+/// Si el identificador es válido, envía un mensaje Connection al actor principal TcpConnections.
 async fn accept_connection(tcp_connections_addr: Addr<TcpConnections>, listener: TcpListener) {
     while let Ok((mut stream, _addr)) = listener.accept().await {
         let mut buf = [0u8; 2];
@@ -69,6 +80,9 @@ async fn accept_connection(tcp_connections_addr: Addr<TcpConnections>, listener:
 }
 
 impl TcpConnections {
+    /// Crea una nueva instancia de TcpConnections
+    /// Intenta bindear un TcpListener a la direccion obtenida desde config
+    /// Si la direccion ta está en uso, devuelve error
     pub async fn new(
         actor_identifier: ActorIdentifier,
         config: Config,
@@ -89,6 +103,10 @@ impl TcpConnections {
         })
     }
 
+    /// Intenta conectarse a un restaurante para establecer la conexión inicial
+    /// Recorre los restaurantes conocidos por config
+    /// Cuando encuentra uno disponible, guarda la conexión en first_stream
+    /// Devuelve el identificador del restaurante conectado si tiene exito.
     pub async fn connect_to_restaurant(&mut self) -> Option<ActorIdentifier> {
         for id in self.config.restaurants_info.keys() {
             if self.actor_identifier.actor_type == ActorType::Restaurant
@@ -118,10 +136,13 @@ impl TcpConnections {
         None
     }
 
+    /// Setea el addr del actor principal (debe hacerse antes de iniciar este actor)
     pub fn set_actor_addr(&mut self, actor_addr: Recipient<ReceivedMessage>) {
         self.actor_addr = Some(actor_addr);
     }
 
+    /// Maneja una nueva conexión dado el actor identifier y el stream correspondiente
+    /// Se encarga de crear el actor que la va a manejar y asignandole la responsabilidad de leer del stream
     fn handle_new_connection(
         &mut self,
         tcp_conn_addr: Addr<Self>,
@@ -142,6 +163,9 @@ impl TcpConnections {
         self.senders.insert(other_identifier, tcp_sender);
     }
 
+    /// Verifica si ya tiene una conexión con el actor al que se le quiere enviar el mensaje
+    /// en cuyo caso le encarga el envío al TcpSender y devuelve true
+    /// Si no hay una conexión activa devuelve false.
     fn send_message(&mut self, msg: &SendMessageToActor) -> bool {
         if let Some(sender_addr) = self.senders.get(&msg.actor_identifier) {
             sender_addr.do_send(TcpMessage {
@@ -155,6 +179,7 @@ impl TcpConnections {
     }
 }
 
+/// Maneja una nueva conexion entrante.
 impl Handler<Connection> for TcpConnections {
     type Result = ();
 
@@ -162,7 +187,7 @@ impl Handler<Connection> for TcpConnections {
         self.handle_new_connection(ctx.address().clone(), msg.actor_identifier, msg.tcp_stream);
     }
 }
-
+/// Maneja el caso en que algun actor fue desconectado.
 impl Handler<Disconnection> for TcpConnections {
     type Result = ();
 
@@ -171,6 +196,8 @@ impl Handler<Disconnection> for TcpConnections {
     }
 }
 
+/// Trata de conectarse a un actor dado, devolviendo el stream resultante en caso de que sea exitosa la conexión
+/// Se encarga tambien de informarle al otro lado del socket que actor es el mismo.
 async fn try_connect(
     to_addr: SocketAddr,
     my_identifier: ActorIdentifier,
@@ -179,13 +206,19 @@ async fn try_connect(
     match stream {
         Ok(mut stream) => {
             let buf = my_identifier.to_bytes();
-            stream.write_all(&buf).await.expect("Should sent");
-            Ok(stream)
+            if let Err(e) = stream.write_all(&buf).await {
+                Err(e)
+            } else {
+                Ok(stream)
+            }
         }
         Err(e) => Err(e),
     }
 }
 
+/// Mensaje enviado por el actor principal para enviarle un mensaje a otro actor
+/// Se verifica si ya hay una conexión existente con ese actor, en cuyo caso se usa para enviarle el mensaje
+/// Sino, se trata de establecer una conexión y enviarlo.
 #[allow(clippy::unused_unit)]
 #[async_handler]
 impl Handler<SendMessageToActor> for TcpConnections {
@@ -208,9 +241,10 @@ impl Handler<SendMessageToActor> for TcpConnections {
     }
 }
 
+/// Envia el mismo mensaje a todos los actores (restaurantes, riders y customers) excepto a si mismo
+/// Este mensaje tiene que ser enviado solo por un restaurante
 impl Handler<Broadcast> for TcpConnections {
     type Result = ();
-
     fn handle(&mut self, msg: Broadcast, ctx: &mut Context<Self>) -> Self::Result {
         if self.actor_identifier.actor_type != ActorType::Restaurant {
             debug!("No deberia usar este metodo alguien que no es un restaurante");
@@ -252,6 +286,7 @@ impl Handler<Broadcast> for TcpConnections {
     }
 }
 
+/// Envia un mensaje solo a los restaurantes con id mayor al actual
 impl Handler<SendMessageToGreaterRestaurants> for TcpConnections {
     type Result = ();
 

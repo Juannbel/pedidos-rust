@@ -1,10 +1,10 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::HashMap;
 use std::fmt::Display;
+use serde::de::Error;
 
 use crate::actor_identifier::ActorIdentifier;
 use crate::pedidos_rust_messages::Order;
-use serde_with::{DisplayFromStr, serde_as};
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub enum RiderState {
@@ -50,18 +50,47 @@ pub enum CancellationReason {
     Other(String),
 }
 
-#[serde_as]
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 pub struct RestaurantOrdersInfo {
-    // Orders currently being prepared
-    #[serde_as(as = "HashMap<DisplayFromStr, _>")]
+    /// Ordenes que estan en preparacion
+    #[serde(serialize_with = "serialize_actor_map", deserialize_with = "deserialize_actor_map")]
     pub orders_in_preparation: HashMap<ActorIdentifier, Order>,
 
-    // Orders ready and waiting for a courier (ready at the restaurant)
-    #[serde_as(as = "HashMap<DisplayFromStr, _>")]
+    /// Ordenes que están listas esperando un rider
+    #[serde(serialize_with = "serialize_actor_map", deserialize_with = "deserialize_actor_map")]
     pub orders_ready_for_pickup: HashMap<ActorIdentifier, Order>,
 
-    // Orders that have been picked up by the courier (info is inside the order)
-    #[serde_as(as = "HashMap<DisplayFromStr, _>")]
+    // Ordenes que recolecto el rider y esta llevando al customer
+    #[serde(serialize_with = "serialize_actor_map", deserialize_with = "deserialize_actor_map")]
     pub picked_up_orders: HashMap<ActorIdentifier, Order>,
+}
+
+fn serialize_actor_map<S>(
+    map: &HashMap<ActorIdentifier, Order>,
+    serializer: S,
+) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    let str_map: HashMap<String, &Order> = map
+        .iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+    str_map.serialize(serializer)
+}
+
+fn deserialize_actor_map<'de, D>(
+    deserializer: D,
+) -> Result<HashMap<ActorIdentifier, Order>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let str_map: HashMap<String, Order> = HashMap::deserialize(deserializer)?;
+    let mut map = HashMap::new();
+    for (k, v) in str_map {
+        let key = k.parse::<ActorIdentifier>()
+            .map_err(|e| D::Error::custom(format!("Invalid ActorIdentifier: {}", e)))?;
+        map.insert(key, v);
+    }
+    Ok(map)
 }
