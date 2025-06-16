@@ -142,20 +142,19 @@ impl Customer {
         info!("Seleccione algun restaurante (ingresar indice):");
         if io::stdin().read_line(&mut input_string).is_err() {
             warn!("Error al leer la entrada, eligiendo random");
-            return None
+            return None;
         }
 
         let chosen: Result<usize, _> = input_string.trim().parse();
 
         if let Ok(chosen_index) = chosen {
             if chosen_index < limit {
-                return Some(chosen_index)
+                return Some(chosen_index);
             }
         }
 
         warn!("Opcion invalida, eligiendo aleatoriamente");
         None
-
     }
 }
 
@@ -272,7 +271,6 @@ impl Handler<Disconnection> for Customer {
         }
     }
 }
-
 
 /// Este mensaje es enviado por el restaurant donde realice el pedido y me envía que ya está preparando mi orden
 /// Voy a actualizar mi estado interno y luego voy a esperar un tiempo,

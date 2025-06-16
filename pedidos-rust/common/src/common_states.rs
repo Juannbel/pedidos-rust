@@ -1,7 +1,7 @@
+use serde::de::Error;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::HashMap;
 use std::fmt::Display;
-use serde::de::Error;
 
 use crate::actor_identifier::ActorIdentifier;
 use crate::pedidos_rust_messages::Order;
@@ -53,15 +53,24 @@ pub enum CancellationReason {
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 pub struct RestaurantOrdersInfo {
     /// Ordenes que estan en preparacion
-    #[serde(serialize_with = "serialize_actor_map", deserialize_with = "deserialize_actor_map")]
+    #[serde(
+        serialize_with = "serialize_actor_map",
+        deserialize_with = "deserialize_actor_map"
+    )]
     pub orders_in_preparation: HashMap<ActorIdentifier, Order>,
 
     /// Ordenes que están listas esperando un rider
-    #[serde(serialize_with = "serialize_actor_map", deserialize_with = "deserialize_actor_map")]
+    #[serde(
+        serialize_with = "serialize_actor_map",
+        deserialize_with = "deserialize_actor_map"
+    )]
     pub orders_ready_for_pickup: HashMap<ActorIdentifier, Order>,
 
     // Ordenes que recolecto el rider y esta llevando al customer
-    #[serde(serialize_with = "serialize_actor_map", deserialize_with = "deserialize_actor_map")]
+    #[serde(
+        serialize_with = "serialize_actor_map",
+        deserialize_with = "deserialize_actor_map"
+    )]
     pub picked_up_orders: HashMap<ActorIdentifier, Order>,
 }
 
@@ -72,10 +81,7 @@ fn serialize_actor_map<S>(
 where
     S: Serializer,
 {
-    let str_map: HashMap<String, &Order> = map
-        .iter()
-        .map(|(k, v)| (k.to_string(), v))
-        .collect();
+    let str_map: HashMap<String, &Order> = map.iter().map(|(k, v)| (k.to_string(), v)).collect();
     str_map.serialize(serializer)
 }
 
@@ -88,7 +94,8 @@ where
     let str_map: HashMap<String, Order> = HashMap::deserialize(deserializer)?;
     let mut map = HashMap::new();
     for (k, v) in str_map {
-        let key = k.parse::<ActorIdentifier>()
+        let key = k
+            .parse::<ActorIdentifier>()
             .map_err(|e| D::Error::custom(format!("Invalid ActorIdentifier: {}", e)))?;
         map.insert(key, v);
     }

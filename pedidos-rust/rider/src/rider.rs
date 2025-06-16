@@ -1,4 +1,3 @@
-use std::{env, io};
 use actix::{Actor, Addr, AsyncContext, Context, Handler, Message};
 use common::common_states::OrderState;
 use common::pedidos_rust_messages::Coordinator;
@@ -16,6 +15,7 @@ use common::{
 use log::{debug, error, info, warn};
 use rand::Rng;
 use std::time::Duration;
+use std::{env, io};
 
 pub(crate) struct Rider {
     identifier: ActorIdentifier,
@@ -87,9 +87,7 @@ impl Rider {
     fn get_accept_from_stdin() -> Option<bool> {
         let mut input_string = String::new();
         info!("Desea aceptar esta oferta? y/n");
-        if io::stdin()
-            .read_line(&mut input_string)
-            .is_err() {
+        if io::stdin().read_line(&mut input_string).is_err() {
             warn!("Error leyendo stdin, eligiendo aleatoriamente");
             return None;
         }
@@ -154,7 +152,6 @@ impl Handler<DeliveryOffer> for Rider {
         );
 
         if self.current_state == RiderState::Free {
-
             let mut rng = rand::rng();
 
             let ask_for_input = env::var("INPUT").is_ok();
@@ -283,7 +280,7 @@ impl Handler<ArrivedToTarget> for Rider {
                             leader,
                             PedidosRustMessage::PickupOrder(PickupOrder {
                                 order: order.clone(),
-                            })
+                            }),
                         );
                     }
                 }
@@ -319,7 +316,7 @@ impl Handler<ArrivedToTarget> for Rider {
                             leader,
                             PedidosRustMessage::OrderDelivered(OrderDelivered {
                                 order: order.clone(),
-                            })
+                            }),
                         );
                     }
                 }

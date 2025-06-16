@@ -1,4 +1,3 @@
-use std::option::Option;
 use actix::{Actor, Addr, AsyncContext, Context, Handler};
 use common::actor_identifier::{ActorIdentifier, ActorType};
 use common::config::Config;
@@ -11,6 +10,7 @@ use common::tcp_connections::TcpConnections;
 use log::{debug, info, warn};
 use rand::{Rng, rng};
 use std::collections::HashMap;
+use std::option::Option;
 use std::{env, io};
 
 struct Payment {
@@ -58,9 +58,7 @@ impl Gateway {
     fn get_authorized_from_stdin() -> Option<bool> {
         let mut input_string = String::new();
         info!("Desea autorizar este pago? y/n");
-        if io::stdin()
-            .read_line(&mut input_string)
-            .is_err() {
+        if io::stdin().read_line(&mut input_string).is_err() {
             warn!("Error leyendo stdin, eligiendo aleatoriamente");
             return None;
         }
@@ -100,7 +98,6 @@ impl Handler<PaymentAuthorization> for Gateway {
         if ask_for_input {
             authorized = Self::get_authorized_from_stdin();
         }
-
 
         if authorized.is_none() {
             authorized = Some(rng.random_bool(Self::AUTHORIZATION_RATE))
