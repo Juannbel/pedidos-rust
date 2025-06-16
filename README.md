@@ -1,23 +1,89 @@
 [![Review Assignment Due Date](https://classroom.github.com/assets/deadline-readme-button-22041afd0340ce965d47ae6ef1cefeee28c7c493a6346c4f15d667ab976d596c.svg)](https://classroom.github.com/a/YmMajyCa)
 
+# Ejecución
+
+Para ejecutar las instancias del programa debe encontrarse en el directorio `pedidos-rust`
+
+## Gateway
+Autorizando pagos aleatoriamente
+```sh
+cargo run --bin gateway <config-path>
+```
+
+Autorizando pagos manualmente
+```sh
+INPUT=1 cargo run --bin gateway <config-path> # Se autoriza o no un pago manualmente
+```
+
+Equivalente al anterior, tomando la configuracion de la carpeta (config.json)
+```sh
+make gateway
+```
+
+## Restaurant
+
+```sh
+RUST_LOG=info cargo run --bin restaurant <id> <config-path>
+```
+
+Equivalente al anterior, tomando la configuracion de la carpeta (config.json)
+```sh
+make restaurant id=<id>
+```
+
+## Rider
+Aceptando ofertas aleatoriamente
+```sh
+cargo run --bin rider <id> <config-path>
+```
+
+Aceptando ofertas manualmente
+```sh
+INPUT=1 RUST_LOG=info cargo run --bin rider <id> <config-path>
+```
+
+Equivalente al anterior, tomando la configuracion de la carpeta (config.json)
+```sh
+make rider id=<id>
+```
+
+## Customer
+Eligiendo restaurante para pedir aleatoriamente
+```sh
+cargo run --bin customer <id> <config-path>
+```
+
+Eligiendo restaurante para pedir manualmente
+```sh
+INPUT=1 RUST_LOG=info cargo run --bin customer <id> <config-path>
+```
+
+Equivalente al anterior, tomando la configuracion de la carpeta (config.json)
+```sh
+make customer id=<id>
+```
+
+
+# Diseño original
+
 ## Idea general
 Hay un archivo de configuración con los ids posibles para cada aplicación, y en que dirección (ip + puerto) debe levantarse.
 Ej.:
 ```
 {
     "comensales": [
-        {id: 0, addr: "localhost:11000", x: 4, y: 3},
+        {id: 0, addr: "127.0.0.1:11000", x: 4, y: 3},
         ... otros comensales
     ],
     "restaurantes": [
-        {id: 0, addr: "localhost:12000", x: 2, y: 5},
+        {id: 0, addr: "127.0.0.1:12000", x: 2, y: 5},
         ... otros restaurantes
     ],
     "repartidores": [
-        {id: 0, addr: "localhost:13000", x: 5, y: 2},
+        {id: 0, addr: "127.0.0.1:13000", x: 5, y: 2},
         ... otros repartidores
     ],
-    "gateway": {id:0, addr: "localhost:14000"}
+    "gateway": {id:0, addr: "127.0.0.1:14000"}
 }
 ```
 
@@ -563,3 +629,10 @@ Las conexiones son duraderas, por lo que al momento de enviar el primer mensaje 
 
 En caso de que la cantidad de conexiones represente algun problema en algun momento, el actor principal al completar todo un intercambio (por ejemplo, el repartidor acaba de completar un pedido, la conexión con el comensal se va a cerrar sola por irse el comensal, pero podría tambien decidir cerrar la conexión con el restaurante del que acaba de entregar el pedido si este no es el lider).
 Tambien por ejemplo, el restaurante que recibe una conexion de un comensal y lo unico que tiene que hacer es reenviar el mensaje al lider, puede luego de reenviado, cerrar la conexión con ese comensal (si justo el comensal quiere pedir ahi, puede reestablecerla sin problema).
+
+# Cambios en la implementación
+
+Cambios más importantes que hicimos del diseño en la implementacion:
+- El customer pide al gateway que le autorice el pago y el mismo le confirma al customer si fue o no autorizado. Solo en el caso de ser autorizado realiza el pedido al restaurante. Antes lo habiamos planteado para que envie la autorización y el pedido a la vez, y el gateway le confirmaba al restaurante, el problema de esto es que traía muchas complicaciones al poder llegar en distinto orden los mensajes al restaurante por cuestiones de red.
+- Decidimos que no hace falta que el restaurante este conectado para retirar un pedido del mismo. Tomamos como que perdio la conexión, pero fisicamente está alli y el rider puede retirarlo. En lugar de el restaurante al saber que el pedido fue retirado informarle al lider, el rider le informa del retiro tanto al restaurante como al lider. De esa forma, aunque el restaurante esté desconectado, cuando se reconecte va a tener este estado actualizado.
+- Parecido al caso anterior, no hace falta que el customer este conectado para entregarle el pedido, puede haber perdido la conexión pero el rider se lo encontraría fisicamente. No hay problema con esto si se reconecta el cliente ya que el rider tambien informa al restaurante que el pedido fue entregado.
