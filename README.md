@@ -89,7 +89,8 @@ struct Restaurante {
     // si es lider tiene esta información
     lider_info : Option<RestauranteLiderInfo>,
     // si es el backup del lider (se explica mas adelante) tiene esta información del lider
-    backup_info : Option<InfoPedidosRestaurante>,
+    // tiene el id del restaurante que es replica
+    backup_info : Option<(usize, InfoPedidosRestaurante)>,
 }
 
 // PARA EL LIDER
@@ -224,6 +225,9 @@ struct PedidoEnPreparacion {
 enum MotivoCancelacion {
     PagoRechazado,
     NoHayRepartidor,
+    NoHayStock,
+    RestauranteCaido,
+    RepartidorCaido,
     Otro(String), // El string contiene el motivo del error
 }
 
@@ -249,6 +253,8 @@ struct BuscarRepartidor {
     // pedido para el que se busca repartidor (repartidor asignado va a ser None)
     // ya contiene tanto el id del comensal que lo realizó, el id y ubicación del restaurante donde hay que buscarlo
     pedido: Pedido,
+    // si es un reintento, el líder lo tendrá en cuenta para buscar repartidores más lejanos
+    es_reintento: bool,
 }
 ```
 
@@ -288,14 +294,20 @@ struct ConfirmacionReparto {
 }
 ```
 
-La idea de enviar la oferta, esperar a ver quien acepta, y realizar una confirmación la basamos en una especia de commit de 2 fases/elección de líder (ya que se está eligiendo al repartidor que antes contesta). Lo incluimos como uno de los dos algoritmos vistos en clase que tienen que estar en el trabajo.
+La idea de enviar la oferta, esperar a ver quien acepta, y realizar una confirmación es una especie de exclusión mutua centralizada (solo un repartidor puede encargarse del pedido). Lo incluimos como uno de los dos algoritmos vistos en clase que tienen que estar en el trabajo.
 
+Si el restaurante envía el BuscarRepartidor al lider y luego de un tiempo no recibe ninguna respuesta de repartidores, vuelve a intententar una segunda vez, indicando con un booleano en el mensaje que ya es un reintento. En este caso, el líder lo tendrá en cuenta y tratará de buscar repartidores nuevamente pero teniendo en cuenta un rango de distancia mayor al usado la primera vez.
 
-Si no se encuentra un repartidor para realizar el pedido, se le informa al comensal que su pedido fue cancelado (el mismo mensaje que si se rechazaba el pago, pero con el motivo de NoHayRepartidor), en ese caso, se hace el reembolso enviandole al gateway de pago el mensaje:
+Si aun luego de esto el restaurante que necesitaba el repartidor no recibe respuesta, se le informa al comensal que su pedido fue cancelado (el mismo mensaje que si se rechazaba el pago, pero con el motivo de NoHayRepartidor), en ese caso, se hace el reembolso enviandole al gateway de pago el mensaje:
 ```rust
 struct DevolverPago {
     id_comensal: usize
 }
+```
+
+El gateway, al procesar el mensaje, le avisa al comensal que se le devolvió el dinero con el siguiente mensaje, aquí el comensal ya puede desconectarse.
+```rust
+struct PagoDevuelto {}
 ```
 
 ![Aceptar repartidor](./img/aceptar-repartidor.svg)
@@ -348,7 +360,7 @@ Parecido a como se conectan los comensales, el restaurante que se quiere conecta
 // y es reenviado por el restaurante que lo recibe al restaurante líder
 struct NuevoRestaurante {
     // a partir de la configuración y el id se puede obtener su direccion
-    id_repartidor : usize,
+    id_restaurante : usize,
     ubicacion : Ubicacion,
 }
 ```
@@ -400,7 +412,7 @@ Ante una caída de un restaurante que posteriormente se reconecta, el líder le 
 Por cada cambio de estado de un pedido, ya sea porque se terminó de preparar, es un pedido nuevo, etc, los restaurantes deberán entonces comunicar este cambio de estado para que actualice su backup
 
 El punto de falla es entonces que se caiga el restaurante líder, perdiendo su información de pedidos, para evitar esto el líder elegirá tener un restaurante de réplica,
-para elegirlo, toma el restaurante conectado de mayor ID (si el lider se cae, es el que al momento tiene más chances de ser el líder).
+para elegirlo, toma el primer restaurante con el que se conecte, para tener una replicca lo mas rapido posible.
 
 Al elegir la réplica, el líder le enviará su información de pedidos. Y luego por cada cambio de estado de su información de pedidos, le enviará una actualización.
 
@@ -457,12 +469,14 @@ De esta forma, el nuevo líder obtendrá información del estado de todos los re
 
 Los comensales simplemente se guardan en su estado interno el id del nuevo líder, por si el restaurante donde tienen hecho el pedido se cae y necesitan cancelar el pedido
 
-Uno de los restaurantes que recibe el mensaje coordinator, tendrá algún backup de la información de pedidos del líder anterior, en este punto, se la enviará al nuevo líder.
+Uno de los restaurantes que recibe el mensaje coordinator, tendrá el backup de la información de pedidos del líder anterior por ser su replica, en este punto, se la enviará al nuevo líder, y deja de ser la réplica (Pasa el option a None, ya no se percibirá como réplica).
 
 Además, todos los restaurantes enviarán su estado de pedidos actual (BackupInicial que contiene la info de los pedidos), para luego ir solo avisando de actualizaciones.
-Gracias a que todos tienen que enviar su información de pedidos, aquí es cuando el líder sabra que restaurantes están conectados
+Gracias a que todos tienen que enviar su información de pedidos, aquí es cuando el líder sabra que restaurantes están conectados.
 
-Luego de estos dos pasos, el líder ya tiene toda la información que necesita, y solo le queda por elegir su réplica, a la que le enviará su información de pedidos como se explicó en la sección de Backup
+Decidimos que elegirá como su réplica al primer restaurante del que reciba un mensaje, de forma de resguardar su información lo antes posible, enviandole su información de pedidos como se explicó en la sección de Backup.
+
+Luego de estos dos pasos, el líder ya tiene toda la información que necesita.
 
 
 ### Caida de un repartidor
@@ -474,7 +488,7 @@ En caso de que este repartidor se reconecte (va a contactar al líder en algún 
 Si no tenía ningún pedido asignado, no hay problema.
 Si tenía un pedido asignado pero aún no lo había buscado en el restaurante se esperará un tiempo a que se reconecte, y en caso de no reconectarse se buscará un nuevo repartidor.
 
-Si ya había buscado el pedido, se esperará un tiempo a su reconexión, en caso de no reconectarse, el comensal solicitará la devolución del pago al gateway de pago y le avisará al restaurante lider que cancela el pedido.
+Si ya había buscado el pedido, se esperará un tiempo a su reconexión, en caso de no reconectarse luego de un tiempo, el comensal le envía un mensaje de QuieroCancelarPedido con el motivo, RepartidorCaido al lider, este se encargará de cancelar el pedido, avisando al restaurante que lo elimine de su estado interno, y le enviará al gateway de pago el mensaje DevolverPago con el id del comensal. Al recibir este mensaje, el gateway le enviará PagoDevuelto al comensal, por lo que este ya puede desconectarse.
 
 ### Caida de un comensal
 
@@ -498,12 +512,23 @@ Al igual que con los comensales, si no tenía pedidos no hay información a recu
 
 Si el que se da cuenta es un comensal por querer pedir allí (el líder le había dicho que estaba abierto pero ahora cerro), puede probar con otro (antes tiene que pedir que le devuelvan el pago, el gateway ya también se va a dar cuenta que el restaurante no está conectado).
 
-Si el pedido estaba en preparación, se dará cuenta el cliente de la caída (luego de un tiempo esperando que le avisen que su pedido fue preparado), en este caso, pide la devolución del pago al gateway y avisa al restaurante líder que lo cancele (también tratará de avisar al restaurante donde había hecho el pedido).
+Si el pedido estaba en preparación, se dará cuenta el cliente de la caída (luego de un tiempo esperando que le avisen que su pedido fue preparado), esperará un tiempo para ver si obtiene actualizaciones de su pedido (porque se volvio a levantar el restaurante), si no recibe nada, le enviará un mensaje al líder para que cancele el pedido y le informe al gateway para que le devuelva el dinero.
 
 Si el que se da cuenta es un repartidor cuando va a retirar un pedido, espera un cierto tiempo, en el cual en caso de una reconexión debería ser contactado por ese restaurante.
-Sino, pasa a estar libre y le avisa al comensal que su pedido fue cancelado, y el comensal hace lo mismo que en el caso anterior, le avisa al líder y pide devolución al gateway.
+Sino, pasa a estar libre y le avisa al comensal que no pudo retirar su pedido, y el comensal hace lo mismo que en el caso anterior, le avisa al líder que quiere cancelar el pedido y espera la devolución del gateway.
 
-Si el que se da cuenta es un repartidor cuando entrega el pedido (porque le avisa al restaurante que puede pedir el pago), lo que hace es avisarle directamente al líder que ese pedido fue completado, y es este quien realiza la liberación del pago.
+El comensal le manda un mensaje al restaurante lider:
+```rust
+struct QuieroCancelarPedido {
+    id_comensal: usize,
+    // el motivo será RestauranteCaido
+    motivo: MotivoCancelacion,
+}
+```
+
+El lider lo cancela (quitandolo del estado interno y avisandole al restaurante a cargo en caso de que para ese punto se haya reconectado, solo que demoró mucho), el líder también le enviará al gateway de pago el mensaje DevolverPago con el id del comensal. Al recibir este mensaje, el gateway le enviará PagoDevuelto al comensal, por lo que este ya puede desconectarse.
+
+Si el que se da cuenta es un repartidor cuando entrega el pedido (porque le avisa al restaurante que puede pedir el pago), lo que hace es avisarle directamente al líder que ese pedido fue completado, y es este quien realiza la liberación del pago, pues el pedido se completó correctamente.
 
 Si el restaurante se reconecta, el líder le va responder con una InformacionPedidosRestaurante no vacía (tomada del backup). 
 Luego, deberá informar a los repartidores que tenía asignados y que aún no se desconectaron (si ya dieron por cancelado ni siquiera los va a tener en su información, el líder los habrá quitado) que volvió para que continuen su tarea. 
@@ -523,3 +548,18 @@ Cada actor también escucha por conexiones entrantes en su dirección asignada.
 La forma de darse cuenta de una desconexión es al momento de querer hacer el read o el write en el stream, que al estar la conexión tcp cerrada dará algun tipo de error. También podría manejarse con timeouts.
 
 Para los mensajes pensamos usar serde_json, pasando a formato json los structs, y con un `\n` al final, puede manejarse como un LinesStream.
+
+## Arquitectura
+
+Para modelar las distintas aplicaciones decidimos utilizar actores de actix, de forma que cada actor maneje su propia lógica y estado interno, y se comunique con los demás actores a través de mensajes. Donde sea necesario se usarán handlers o tareas asincrónicas para manejar la lógica necesaria, por ejemplo, para preparar los pedidos, se necesita un sleep que no queremos que bloquee al restaurante.
+
+También para facilitar el manejo de la comunicación al actor principal, cada uno de ellos tendrá un actor de conexión que se encargará de todo el manejo de las conexiones entrantes, mensajes entrantes, desconexiones, envió de mensajes, etc. De esta forma, el actor principal solo se encargará de la lógica de negocio y no del manejo de las conexiones.
+
+Por cada conexión activa el actor de conexión usa un actor TcpSender que maneja ese stream de mensajes (tanto para recibir como para envios), al usar el LinesStream de tokio (va leyendo linea por linea) se maneja facilmente la desconexión con el evento de finish, en ese momento se da cuenta de que el otro lado del stream se desconectó y le avisa al actor principal, que puede o no estar interesado en ese momento de esa desconexión.
+
+![Entrega](./img/Flujo-del-envio-de-un-mensaje-tcp.svg)
+
+Las conexiones son duraderas, por lo que al momento de enviar el primer mensaje se establece la conexión, y para los siguientes ya se mantiene. 
+
+En caso de que la cantidad de conexiones represente algun problema en algun momento, el actor principal al completar todo un intercambio (por ejemplo, el repartidor acaba de completar un pedido, la conexión con el comensal se va a cerrar sola por irse el comensal, pero podría tambien decidir cerrar la conexión con el restaurante del que acaba de entregar el pedido si este no es el lider).
+Tambien por ejemplo, el restaurante que recibe una conexion de un comensal y lo unico que tiene que hacer es reenviar el mensaje al lider, puede luego de reenviado, cerrar la conexión con ese comensal (si justo el comensal quiere pedir ahi, puede reestablecerla sin problema).
