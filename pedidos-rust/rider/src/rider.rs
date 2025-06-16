@@ -1,6 +1,6 @@
 use actix::{Actor, Addr, AsyncContext, Context, Handler, Message};
 use common::common_states::OrderState;
-use common::pedidos_rust_messages::Coordinator;
+use common::pedidos_rust_messages::{Coordinator, OrderCancelled};
 use common::{
     actor_identifier::{ActorIdentifier, ActorType},
     common_states::RiderState,
@@ -385,6 +385,16 @@ impl Handler<Coordinator> for Rider {
     }
 }
 
+/// Lo recibe cuando la orden a la que estaba asignado es cancelada (por ej, el cliente se canso de esperar)
+impl Handler<OrderCancelled> for Rider {
+    type Result = ();
+    fn handle(&mut self, _msg: OrderCancelled, _ctx: &mut Context<Self>) -> Self::Result {
+        info!("Cancelaron la orden que estaba entregando, vuelvo a estar libre",);
+        self.current_state = RiderState::Free;
+        self.update_status();
+    }
+}
+
 impl Handler<ReceivedMessage> for Rider {
     type Result = ();
     fn handle(&mut self, msg: ReceivedMessage, ctx: &mut Context<Self>) -> Self::Result {
@@ -401,6 +411,7 @@ impl Handler<ReceivedMessage> for Rider {
             PedidosRustMessage::Disconnection(disconnection) => {
                 ctx.address().do_send(disconnection)
             }
+            PedidosRustMessage::OrderCancelled(cancelled) => ctx.address().do_send(cancelled),
             PedidosRustMessage::Coordinator(coordinator) => ctx.address().do_send(coordinator),
             _ => warn!("Unexpected message: {:?}", msg.message),
         }

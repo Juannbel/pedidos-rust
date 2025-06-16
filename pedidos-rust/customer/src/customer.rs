@@ -321,6 +321,9 @@ impl Handler<OrderCancelled> for Customer {
 impl Handler<PickupOrder> for Customer {
     type Result = ();
     fn handle(&mut self, msg: PickupOrder, ctx: &mut Context<Self>) -> Self::Result {
+        info!(
+            "Me avisa el rider que retiró mi orden del restaurante, a ver si se apura que estoy con hambre"
+        );
         if let Some(order) = &mut self.order {
             order.state = OrderState::PickedUpOrder;
             order.assigned_rider = msg.order.assigned_rider;

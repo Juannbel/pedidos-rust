@@ -530,10 +530,11 @@ impl Restaurant {
     fn remove_order_from_orders_info(
         info: &mut RestaurantOrdersInfo,
         identifier: &ActorIdentifier,
-    ) {
-        info.orders_in_preparation.remove(identifier);
-        info.orders_ready_for_pickup.remove(identifier);
-        info.picked_up_orders.remove(identifier);
+    ) -> Option<Order> {
+        info.orders_in_preparation
+            .remove(identifier)
+            .or_else(|| info.orders_ready_for_pickup.remove(identifier))
+            .or_else(|| info.picked_up_orders.remove(identifier))
     }
 }
 
@@ -1018,6 +1019,7 @@ impl Handler<CancelOrder> for Restaurant {
         }
 
         let customer = msg.order.customer_identifier;
+        let reason = msg.reason.clone();
 
         let orders_info = self
             .leader_info
@@ -1026,18 +1028,26 @@ impl Handler<CancelOrder> for Restaurant {
             .restaurants_orders_info
             .get_mut(&msg.order.restaurant_identifier);
 
+        let mut deasigned_rider: Option<ActorIdentifier> = None;
         if self.actor_identifier == msg.order.restaurant_identifier {
             debug!(
                 "Era mia, asi que simplemente la elimino de mis ordenes y le aviso a mi replica"
             );
-            Self::remove_order_from_orders_info(
-                &mut self.orders_info,
-                &msg.order.customer_identifier,
-            );
+
+            if let Some(order) =
+                Self::remove_order_from_orders_info(&mut self.orders_info, &customer)
+            {
+                deasigned_rider = order.assigned_rider;
+            }
+
             self.update(msg.order, OrderState::Canceled);
         } else {
             if let Some(res_orders) = orders_info {
-                Self::remove_order_from_orders_info(res_orders, &msg.order.customer_identifier);
+                if let Some(order) =
+                    Self::remove_order_from_orders_info(res_orders, &msg.order.customer_identifier)
+                {
+                    deasigned_rider = order.assigned_rider;
+                }
             }
 
             debug!(
@@ -1048,6 +1058,22 @@ impl Handler<CancelOrder> for Restaurant {
                 msg.order.restaurant_identifier,
                 PedidosRustMessage::CancelOrder(msg),
             );
+        }
+
+        if let Some(rider_identifier) = deasigned_rider {
+            if let Some(rider_status) = self
+                .leader_info
+                .as_mut()
+                .expect("I'm leader")
+                .riders_info
+                .get_mut(&rider_identifier)
+            {
+                rider_status.0 = RiderState::Free;
+                self.send_message(
+                    rider_identifier,
+                    PedidosRustMessage::OrderCancelled(OrderCancelled { reason }),
+                );
+            }
         }
 
         self.send_message(
@@ -1085,14 +1111,14 @@ impl Handler<RiderStatus> for Restaurant {
 impl Handler<OrderDelivered> for Restaurant {
     type Result = ();
     fn handle(&mut self, msg: OrderDelivered, _ctx: &mut Context<Self>) -> Self::Result {
+        // Si es el mio, lo saca, sino (por ej si es el lider y no es su orden), no hace nada
         Self::remove_order_from_orders_info(&mut self.orders_info, &msg.order.customer_identifier);
 
-        info!(
-            "La orden de {} llegó correctamente, pido que me liberen el pago",
-            msg.order.customer_identifier
-        );
-
         if self.is_leader() {
+            info!(
+                "Pido que le liberen el pago por la orden de {} al {}",
+                msg.order.customer_identifier, msg.order.restaurant_identifier
+            );
             self.send_message(
                 self.gateway,
                 PedidosRustMessage::ReleasePayment(ReleasePayment {
@@ -1101,10 +1127,24 @@ impl Handler<OrderDelivered> for Restaurant {
             );
 
             if self.actor_identifier == msg.order.restaurant_identifier {
-                // Le aviso a la replica
+                // Le aviso a la replica, pero ya con lo de arriba la elimine de ims ordenes
                 self.update(msg.order, OrderState::Deleted);
+            } else {
+                let orders_info = self
+                    .leader_info
+                    .as_mut()
+                    .expect("I'm leader")
+                    .restaurants_orders_info
+                    .get_mut(&msg.order.restaurant_identifier);
+                if let Some(orders) = orders_info {
+                    Self::remove_order_from_orders_info(orders, &msg.order.customer_identifier);
+                }
             }
         } else if self.leader_info.is_none() {
+            info!(
+                "La orden de {} llegó correctamente",
+                msg.order.customer_identifier
+            );
             self.send_message(
                 self.gateway,
                 PedidosRustMessage::ReleasePayment(ReleasePayment {
@@ -1125,7 +1165,6 @@ impl Handler<Disconnection> for Restaurant {
     type Result = ();
     fn handle(&mut self, msg: Disconnection, ctx: &mut Context<Self>) -> Self::Result {
         debug!("Disconnected actor: {}", msg.disconnected_actor);
-        // Ver si en realidad hay que guardarse algo si era un rider
 
         if self.leader_identifier == Some(msg.disconnected_actor) {
             debug!("Se desconecto el líder, voy a iniciar la elección");
@@ -1391,11 +1430,11 @@ impl Handler<BackupUpdate> for Restaurant {
                     if msg.order.assigned_rider.is_none() {
                         deasigned_rider = order.assigned_rider;
                     }
-                } else {
-                    restaurant_order_info
-                        .orders_ready_for_pickup
-                        .insert(msg.order.customer_identifier, msg.order);
                 }
+
+                restaurant_order_info
+                    .orders_ready_for_pickup
+                    .insert(msg.order.customer_identifier, msg.order);
             } else if msg.new_state == OrderState::PickedUpOrder {
                 restaurant_order_info
                     .orders_in_preparation
@@ -1408,10 +1447,12 @@ impl Handler<BackupUpdate> for Restaurant {
                     .insert(msg.order.customer_identifier, msg.order);
             } else if msg.new_state == OrderState::Canceled || msg.new_state == OrderState::Deleted
             {
-                Self::remove_order_from_orders_info(
+                if let Some(order) = Self::remove_order_from_orders_info(
                     restaurant_order_info,
                     &msg.order.customer_identifier,
-                );
+                ) {
+                    deasigned_rider = order.assigned_rider;
+                }
             }
         }
 
