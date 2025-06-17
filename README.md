@@ -7,12 +7,12 @@ Para ejecutar las instancias del programa debe encontrarse en el directorio `ped
 ## Gateway
 Autorizando pagos aleatoriamente
 ```sh
-cargo run --bin gateway <config-path>
+RUST_LOG=info cargo run --bin gateway <config-path>
 ```
 
 Autorizando pagos manualmente
 ```sh
-INPUT=1 cargo run --bin gateway <config-path> # Se autoriza o no un pago manualmente
+INPUT=1 RUST_LOG=info cargo run --bin gateway <config-path>
 ```
 
 Equivalente al anterior, tomando la configuracion de la carpeta (config.json)
@@ -34,7 +34,7 @@ make restaurant id=<id>
 ## Rider
 Aceptando ofertas aleatoriamente
 ```sh
-cargo run --bin rider <id> <config-path>
+RUST_LOG=info cargo run --bin rider <id> <config-path>
 ```
 
 Aceptando ofertas manualmente
@@ -50,7 +50,7 @@ make rider id=<id>
 ## Customer
 Eligiendo restaurante para pedir aleatoriamente
 ```sh
-cargo run --bin customer <id> <config-path>
+RUST_LOG=info cargo run --bin customer <id> <config-path>
 ```
 
 Eligiendo restaurante para pedir manualmente
