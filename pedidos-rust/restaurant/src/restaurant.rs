@@ -54,7 +54,6 @@ pub(crate) struct Restaurant {
     connections: Addr<TcpConnections>,
     leader_identifier: Option<ActorIdentifier>,
     pending_msg_to_leader: Vec<PedidosRustMessage>,
-    // connected_riders: HashMap<ActorIdentifier, RiderState>,
     leader_info: Option<LeaderInfo>,
     // Si soy la replica del lider, esto es Some y tiene su info
     backup_info: Option<(ActorIdentifier, RestaurantOrdersInfo)>,

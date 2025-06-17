@@ -28,15 +28,15 @@ async fn main() {
 
     let config = Config::load_from(config_path).expect("");
 
-    info!(
-        "El customer {} abre PedidosRust para saciar su hambre sin moverse de su casa 😋",
-        id
-    );
-
     if let Err(e) = Customer::new(id, config).await {
         error!("{}", e);
         std::process::exit(1);
     }
+
+    info!(
+        "El customer {} abre PedidosRust para saciar su hambre sin moverse de su casa 😋",
+        id
+    );
 
     tokio::signal::ctrl_c()
         .await
