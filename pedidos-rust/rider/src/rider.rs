@@ -200,9 +200,10 @@ struct GoToTarget {}
 #[derive(Message)]
 #[rtype(result = "()")]
 struct ArrivedToTarget {}
+
 /// Este mensaje se recibe desde el mismo repartidor, según el estado actual va a moverse hacia la posición destino, por cada movimiento se avisa mi estado al restaurant líder
 /// Con el estado GoingToPickUpOrder voy a ir hacia el restaurante
-/// Con el estado DeliveringOrderToDiner voy a ir hacia el destino del customer
+/// Con el estado DeliveringOrderToCustomer voy a ir hacia el destino del customer
 /// Si estoy libre voy a volver a mi posición de inicio
 /// Cuando llego al destino me envío un mensaje ArrivedToTarget
 impl Handler<GoToTarget> for Rider {
@@ -210,7 +211,7 @@ impl Handler<GoToTarget> for Rider {
     fn handle(&mut self, _msg: GoToTarget, ctx: &mut Context<Self>) -> Self::Result {
         let target = match &self.current_state {
             RiderState::GoingToPickUpOrder(order) => Some(order.restaurant_position),
-            RiderState::DeliveringOrderToDiner(order) => Some(order.customer_position),
+            RiderState::DeliveringOrderToCustomer(order) => Some(order.customer_position),
             RiderState::Free => Some(self.initial_position),
             _ => None,
         };
@@ -249,7 +250,7 @@ impl Handler<GoToTarget> for Rider {
 /// Se recibe este mensaje desde el mismo repartidor, informando que se llegó al destino.
 /// Según el estado actual se va a notificar a quien corresponda que está en destino.
 /// En GoingToPickUpOrder se envía un mensaje al restaurante y al customer que se retiró el pedido.
-/// En DeliveringOrderToDiner se envía un mensaje al restaurante y al customer que se entregó el pedido, y envío al líder que estoy libre para seguir recibiendo pedidos
+/// En DeliveringOrderToCustomer se envía un mensaje al restaurante y al customer que se entregó el pedido, y envío al líder que estoy libre para seguir recibiendo pedidos
 impl Handler<ArrivedToTarget> for Rider {
     type Result = ();
     fn handle(&mut self, _msg: ArrivedToTarget, ctx: &mut Context<Self>) -> Self::Result {
@@ -285,11 +286,11 @@ impl Handler<ArrivedToTarget> for Rider {
                     }
                 }
 
-                self.current_state = RiderState::DeliveringOrderToDiner(order);
+                self.current_state = RiderState::DeliveringOrderToCustomer(order);
                 self.update_status();
                 ctx.address().do_send(GoToTarget {});
             }
-            RiderState::DeliveringOrderToDiner(order) => {
+            RiderState::DeliveringOrderToCustomer(order) => {
                 info!("Pedido entregado al cliente, ahora estoy libre para seguir laburando");
                 info!(
                     "Pedaleando desde {:?} hacia {:?} que es mi base",
@@ -389,7 +390,7 @@ impl Handler<Coordinator> for Rider {
 impl Handler<OrderCancelled> for Rider {
     type Result = ();
     fn handle(&mut self, _msg: OrderCancelled, _ctx: &mut Context<Self>) -> Self::Result {
-        info!("Cancelaron la orden que estaba entregando, vuelvo a estar libre",);
+        info!("Cancelaron la orden que estaba entregando, vuelvo a estar libre");
         self.current_state = RiderState::Free;
         self.update_status();
     }

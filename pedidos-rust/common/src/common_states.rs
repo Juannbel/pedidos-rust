@@ -9,19 +9,19 @@ use crate::pedidos_rust_messages::Order;
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub enum RiderState {
     Free,
-    /// If a rider is in this state, they are waiting for confirmation of a job and do not accept other offers.
+    /// Está esperando la confirmación de una orden que le ofrecieron, mientras tanto no acepta otras
     WaitingConfirmation(Order),
     GoingToPickUpOrder(Order),
-    DeliveringOrderToDiner(Order),
+    DeliveringOrderToCustomer(Order),
 }
 
 impl Display for RiderState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let state = match self {
-            RiderState::Free => "free",
-            RiderState::WaitingConfirmation(_) => "waiting confirmation",
-            RiderState::GoingToPickUpOrder(_) => "going to pick up order",
-            RiderState::DeliveringOrderToDiner(_) => "delivering order",
+            RiderState::Free => "libre",
+            RiderState::WaitingConfirmation(_) => "esperando confirmación",
+            RiderState::GoingToPickUpOrder(_) => "yendo a retirar la orden",
+            RiderState::DeliveringOrderToCustomer(_) => "yendo a entregar la orden",
         };
 
         write!(f, "{}", state)

@@ -326,6 +326,8 @@ impl Restaurant {
             }),
         };
 
+        info!("Enviando ELECTION a todos los restaurants que tengan ID mayor");
+
         self.connections.do_send(to_greater);
 
         ctx.run_later(Duration::from_secs(2), move |restaurant, ctx| {
