@@ -154,7 +154,9 @@ impl TcpConnections {
             TcpSender::add_stream(LinesStream::new(BufReader::new(read).lines()), ctx);
             TcpSender::new(
                 tcp_conn_addr,
-                self.actor_addr.clone().unwrap(),
+                self.actor_addr
+                    .clone()
+                    .expect("Actor addr has to be set before starting the tcp connections actor"),
                 other_identifier,
                 Some(write_half),
             )
